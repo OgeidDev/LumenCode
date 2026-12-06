@@ -2,8 +2,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { AppState } from "../../domain/types";
 import { fileNameOf } from "../../domain/path";
 import type { AppStore } from "../../application/reducer";
-import { h, iconButton } from "../dom";
-import { ICONS } from "../icons";
+import { h } from "../dom";
 
 const TITLEBAR_LOGO_SVG = `<svg width="16" height="16" viewBox="0 0 96 96"><rect x="10" y="10" width="76" height="76" rx="22" fill="var(--bg)" stroke="var(--border)" stroke-width="4"/><path d="M36 30 V62 H56" fill="none" stroke="var(--fg)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/><circle cx="58" cy="35" r="6.5" fill="var(--accent)"/></svg>`;
 
@@ -13,9 +12,7 @@ const WIN_ICONS = {
   close: `<svg width="10" height="10" viewBox="0 0 10 10"><path d="M1.5 1.5l7 7M8.5 1.5l-7 7" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>`,
 };
 
-const UPDATE_ICON_SVG = `<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7"/><path d="M13.5 2.8v2.7h-2.7"/></svg>`;
-
-export function mountTitlebar(el: HTMLElement, store: AppStore, onInstallUpdate?: () => void) {
+export function mountTitlebar(el: HTMLElement, store: AppStore) {
   const appWin = getCurrentWindow();
   const isMac = /Mac/i.test(navigator.platform || navigator.userAgent);
   if (isMac) el.classList.add("is-mac");
@@ -35,36 +32,6 @@ export function mountTitlebar(el: HTMLElement, store: AppStore, onInstallUpdate?
     titleEl,
   );
 
-  // Botón adaptativo de actualización automática (Descargando con progressbar -> Reiniciar para actualizar)
-  const updateFill = h("span", { class: "titlebar-update-fill", "aria-hidden": "true" });
-  const updateIcon = h("span", { class: "titlebar-update-icon", "aria-hidden": "true" });
-  updateIcon.innerHTML = UPDATE_ICON_SVG;
-  const updateLabel = h("span", { class: "titlebar-update-label" });
-  const updateBtn = h(
-    "button",
-    {
-      class: "titlebar-update-btn",
-      hidden: true,
-      onclick: () => {
-        if (store.getState().update.phase === "ready") {
-          onInstallUpdate?.();
-        }
-      },
-    },
-    updateFill,
-    h("span", { class: "titlebar-update-content" }, updateIcon, updateLabel),
-  ) as HTMLButtonElement;
-
-  // Acciones globales del workbench (Git, Terminal/Panel, Configuración)
-  const gitBadge = h("span", { class: "git-trigger-badge", hidden: true }, "0");
-  const gitBtn = iconButton(ICONS.git, "Source Control (Ctrl+Shift+G)", () => store.dispatch({ type: "git/toggle" }));
-  gitBtn.classList.add("git-trigger-btn");
-  gitBtn.dataset.gitTrigger = "true";
-  gitBtn.append(gitBadge);
-  const panelBtn = iconButton(ICONS.panel, "Mostrar/ocultar panel (Ctrl+`)", () => store.dispatch({ type: "panel/toggle" }));
-  const gearBtn = iconButton(ICONS.gear, "Configuración (Ctrl + ,)", () => store.dispatch({ type: "settings/open", open: true }));
-  const actions = h("div", { class: "titlebar-actions" }, updateBtn, gitBtn, panelBtn, gearBtn);
-
   const mkBtn = (svg: string, title: string, cls: string, onclick: () => void) => {
     const btn = h("button", { class: `titlebar-btn ${cls}`, title, onclick });
     btn.innerHTML = svg;
@@ -79,11 +46,96 @@ export function mountTitlebar(el: HTMLElement, store: AppStore, onInstallUpdate?
     mkBtn(WIN_ICONS.close, "Cerrar", "close", () => void appWin.close()),
   );
 
-  const right = isMac
-    ? h("div", { class: "titlebar-right" }, actions)
-    : h("div", { class: "titlebar-right" }, actions, h("span", { class: "titlebar-sep", "aria-hidden": "true" }), controls);
+  if (isMac) {
+    el.replaceChildren(left);
+  } else {
+    el.replaceChildren(left, h("div", { class: "titlebar-right" }, controls));
+  }
 
-  el.replaceChildren(left, right);
+  // Sensor superior estilo Zen Browser para revelar la barra al acercar el cursor en Modo Compacto
+  const hoverZone = h("div", { id: "titlebar-hover-zone", class: "titlebar-hover-zone", "aria-hidden": "true" });
+  document.body.append(hoverZone);
+
+  let inZone = false;
+  let inBar = false;
+  let pointerDown = false;
+  let hideTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const isCompact = () => Boolean(store.getState().settings.compactMode);
+
+  const clearHideTimer = () => {
+    if (hideTimer !== null) {
+      clearTimeout(hideTimer);
+      hideTimer = null;
+    }
+  };
+
+  const reveal = () => {
+    if (!isCompact()) return;
+    clearHideTimer();
+    el.classList.add("compact-revealed");
+  };
+
+  const scheduleHide = (delayMs = 260) => {
+    clearHideTimer();
+    if (!isCompact() || inZone || inBar || pointerDown) return;
+    hideTimer = setTimeout(() => {
+      hideTimer = null;
+      if (!inZone && !inBar && !pointerDown && isCompact()) {
+        el.classList.remove("compact-revealed");
+      }
+    }, delayMs);
+  };
+
+  hoverZone.addEventListener("pointerenter", (e) => {
+    if (e.buttons !== 0) return; // Evita activar mientras se arrastra/redimensiona desde el borde
+    inZone = true;
+    reveal();
+  });
+  hoverZone.addEventListener("pointerleave", (e) => {
+    if (e.buttons === 0) pointerDown = false;
+    inZone = false;
+    scheduleHide();
+  });
+
+  el.addEventListener("pointerenter", (e) => {
+    if (e.buttons === 0) pointerDown = false;
+    inBar = true;
+    reveal();
+  });
+  el.addEventListener("pointerleave", (e) => {
+    if (e.buttons === 0) pointerDown = false;
+    inBar = false;
+    scheduleHide();
+  });
+  el.addEventListener("pointerdown", (e) => {
+    const target = e.target as HTMLElement | null;
+    // Solo fija pointerDown en botones interactivos; en drag-region Tauri toma el control nativo y no emite pointerup.
+    if (target?.closest("button")) {
+      pointerDown = true;
+      clearHideTimer();
+    }
+  });
+
+  const releasePointer = () => {
+    if (!pointerDown) return;
+    pointerDown = false;
+    scheduleHide(180);
+  };
+  window.addEventListener("pointerup", releasePointer);
+  window.addEventListener("pointercancel", releasePointer);
+  window.addEventListener("blur", () => {
+    inZone = false;
+    inBar = false;
+    pointerDown = false;
+    clearHideTimer();
+    el.classList.remove("compact-revealed");
+  });
+  document.documentElement.addEventListener("mouseleave", () => {
+    inZone = false;
+    inBar = false;
+    scheduleHide(180);
+  });
 
   const update = (s: AppState) => {
     const folder = s.rootPath ? fileNameOf(s.rootPath) : null;
@@ -93,32 +145,13 @@ export function mountTitlebar(el: HTMLElement, store: AppStore, onInstallUpdate?
     if (active) parts.push(`${active.dirty ? "● " : ""}${active.name}`);
     titleEl.textContent = parts.length ? `— ${parts.join(" / ")}` : "";
 
-    panelBtn.classList.toggle("on", s.panelVisible);
-    gitBtn.classList.toggle("on", s.gitOpen);
-    const count = s.git?.is_repo ? s.git.entries.length : 0;
-    gitBadge.hidden = count === 0;
-    gitBadge.textContent = count > 99 ? "99+" : String(count);
-
-    const u = s.update;
-    updateBtn.hidden = u.phase === "idle";
-    if (u.phase !== "idle") {
-      updateBtn.dataset.phase = u.phase;
-      updateBtn.disabled = u.phase !== "ready";
-      const isIndeterminate = u.phase === "downloading" && u.progress < 0;
-      updateBtn.classList.toggle("indeterminate", isIndeterminate);
-      const pct = Math.max(0, Math.min(100, u.progress));
-      updateBtn.style.setProperty("--update-progress", `${pct}%`);
-      const verSuffix = u.version ? ` v${u.version}` : "";
-      if (u.phase === "downloading") {
-        updateLabel.textContent = isIndeterminate ? "Descargando..." : `Descargando ${pct}%`;
-        updateBtn.title = `Descargando actualización${verSuffix}...`;
-      } else if (u.phase === "ready") {
-        updateLabel.textContent = "Reiniciar para actualizar";
-        updateBtn.title = `Instalar LumenCode${verSuffix} y reiniciar`;
-      } else {
-        updateLabel.textContent = "Instalando...";
-        updateBtn.title = `Instalando LumenCode${verSuffix}...`;
-      }
+    const compact = Boolean(s.settings.compactMode);
+    hoverZone.hidden = !compact;
+    if (!compact) {
+      clearHideTimer();
+      inZone = false;
+      inBar = false;
+      el.classList.remove("compact-revealed");
     }
   };
 
@@ -128,10 +161,7 @@ export function mountTitlebar(el: HTMLElement, store: AppStore, onInstallUpdate?
       s.rootPath !== p.rootPath ||
       s.activePath !== p.activePath ||
       s.tabs !== p.tabs ||
-      s.panelVisible !== p.panelVisible ||
-      s.gitOpen !== p.gitOpen ||
-      s.git !== p.git ||
-      s.update !== p.update
+      s.settings.compactMode !== p.settings.compactMode
     ) {
       update(s);
     }

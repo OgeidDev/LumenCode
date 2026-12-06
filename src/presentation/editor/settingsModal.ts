@@ -28,7 +28,7 @@ import {
 } from "../../infraestructure/extensionRepository";
 import { cx, h } from "../dom";
 import { iconForFile, iconForFolder } from "../icons";
-import { animateFadeSlide, closePrettyModal, openPrettyModal } from "../animate";
+import { animateFadeSlide, animateSettingCardPulse, closePrettyModal, openPrettyModal } from "../animate";
 
 type SectionId = "editor" | "appearance" | "extensions" | "keybindings" | "credits";
 
@@ -389,15 +389,29 @@ export function mountSettingsModal(store: AppStore) {
     }
 
     // APPEARANCE
-    if (activeSection === "appearance" || (q && matches("tema theme apariencia paleta iconos icons animaciones animations transparencia transparency opacidad opacity blur cristal acrylic experimental"))) {
+    if (activeSection === "appearance" || (q && matches("tema theme apariencia paleta iconos icons animaciones animations compacto compact zen barra titlebar transparencia transparency opacidad opacity blur cristal acrylic experimental"))) {
       const animToggle = h("input", {
         type: "checkbox",
         checked: s.settings.animations ?? true,
-        onchange: () =>
+        onchange: () => {
           store.dispatch({
             type: "settings/update",
             patch: { animations: animToggle.checked },
-          }),
+          });
+          animateSettingCardPulse(animToggle.closest(".setting-card"));
+        },
+      }) as HTMLInputElement;
+
+      const compactToggle = h("input", {
+        type: "checkbox",
+        checked: Boolean(s.settings.compactMode),
+        onchange: () => {
+          store.dispatch({
+            type: "settings/update",
+            patch: { compactMode: compactToggle.checked },
+          });
+          animateSettingCardPulse(compactToggle.closest(".setting-card"));
+        },
       }) as HTMLInputElement;
 
       const transparencyOn = Boolean(s.settings.windowTransparency);
@@ -481,6 +495,11 @@ export function mountSettingsModal(store: AppStore) {
           "Animaciones de interfaz",
           "Activado por defecto, si presenta problemas de rendimiento, desactivalo",
           animToggle,
+        ),
+        settingItem(
+          "Modo compacto (estilo Zen)",
+          "Oculta la barra superior y la revela suavemente al acercar el cursor al borde superior; activa el degradado y desplazamiento horizontal fluido de pestañas.",
+          compactToggle,
         ),
         settingItemExperimental(
           "Transparencia de ventana",
@@ -839,7 +858,7 @@ export function mountSettingsModal(store: AppStore) {
                 "div",
                 { class: "credits-title-row" },
                 h("span", { class: "credits-name" }, "LumenCode"),
-                h("span", { class: "credits-pill" }, "v0.7.1"),
+                h("span", { class: "credits-pill" }, "v0.8.0"),
               ),
               h(
                 "div",

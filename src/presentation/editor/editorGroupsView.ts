@@ -4,8 +4,16 @@ import type { EditorPort } from "../../application/ports";
 import type { AppStore } from "../../application/reducer";
 import type { UseCases } from "../../application/useCases";
 import { h } from "../dom";
+import { createWorkbenchActions } from "../views/workbenchActions";
 import { createEditorGroupTabBar, type EditorGroupTabBar } from "./editorGroupTabBar";
 import { endEditorDrag, getActiveEditorDrag, onEditorDragEnd, resolveFiveZoneDrop } from "./tabDrag";
+
+function getTopRightGroupId(node: LayoutNode): string {
+  if (node.kind === "group") return node.id;
+  return node.direction === "vertical"
+    ? getTopRightGroupId(node.second)
+    : getTopRightGroupId(node.first);
+}
 
 interface GroupViewEntry {
   id: string;
@@ -33,9 +41,11 @@ export function mountEditorGroups(
   store: AppStore,
   uc: UseCases,
   editor: EditorPort,
+  onInstallUpdate?: () => void,
 ) {
   const groupViews = new Map<string, GroupViewEntry>();
   const splitViews = new Map<string, SplitViewEntry>();
+  const workbenchActions = createWorkbenchActions(store, onInstallUpdate);
 
   function getOrCreateGroupView(group: EditorGroupNode): GroupViewEntry {
     const existing = groupViews.get(group.id);
@@ -374,6 +384,7 @@ export function mountEditorGroups(
 
     const activeGroupChanged = prevActiveGroupId !== state.activeGroupId;
     const structureChanged = prevGroupCount !== groups.length;
+    const topRightGroupId = getTopRightGroupId(state.editorLayout);
     const toRestoreScroll: Array<{ scroller: HTMLElement; top: number; left: number }> = [];
 
     for (const g of groups) {
@@ -381,6 +392,9 @@ export function mountEditorGroups(
       if (!entry) continue;
       const isFocused = g.id === state.activeGroupId;
       entry.root.classList.toggle("focused", isFocused);
+      if (g.id === topRightGroupId && workbenchActions.el.parentElement !== entry.tabBar.actionsEl) {
+        entry.tabBar.actionsEl.append(workbenchActions.el);
+      }
       entry.tabBar.update(g, state, isFocused);
       const pathChanged = entry.lastActivePath !== g.activePath;
       entry.lastActivePath = g.activePath;
@@ -426,6 +440,10 @@ export function mountEditorGroups(
       s.git !== p.git
     ) {
       render(s);
+    } else if (s.settings.compactMode !== p.settings.compactMode) {
+      for (const entry of groupViews.values()) {
+        entry.tabBar.refreshOverflow();
+      }
     }
   });
 }

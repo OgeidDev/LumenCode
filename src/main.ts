@@ -21,7 +21,15 @@ import { findTheme } from "./infraestructure/themeRepository";
 import { findIconTheme } from "./infraestructure/iconThemeRepository";
 import { lspClient } from "./infraestructure/lspClient";
 import { updaterClient } from "./infraestructure/updaterClient";
-import { animateLayoutWithPanel, setAnimationsEnabled } from "./presentation/animate";
+import {
+  animateCompactModeTransition,
+  animateIconsTransition,
+  animateLayoutWithPanel,
+  animateThemeTransition,
+  animateTransparencyTransition,
+  animateTypographyTransition,
+  setAnimationsEnabled,
+} from "./presentation/animate";
 
 import { createCodeMirrorEditor } from "./presentation/editor/codemirrorEditor";
 import { withBusyLoader } from "./presentation/busyLoader";
@@ -52,7 +60,7 @@ const dialogs: DialogPort = {
   confirm: confirmModal,
   withBusy: withBusyLoader,
 };
-const terminal = new NativeTerminal(); // Aquí invoca PowerShell en Win, zsh en Mac o bash en Linux
+const terminal = new NativeTerminal(); // PTY nativo real (PowerShell/pwsh en Win, zsh en Mac, fish/bash/zsh en Linux)
 const indexer = new WorkspaceIndexer(fs);
 let bottomPanel: ReturnType<typeof mountBottomPanel> | null = null;
 let statusBar: ReturnType<typeof mountStatusBar> | null = null;
@@ -83,7 +91,7 @@ const editor = createCodeMirrorEditor({
 const uc = createUseCases({ store, fs, dialogs, editor, terminal, indexer });
 
 // Vistas
-mountTitlebar($("titlebar"), store, () => {
+const onInstallUpdate = () => {
   void updaterClient.installAndRestart({
     beforeInstall: async () => {
       const dirty = store.getState().tabs.some((t) => t.dirty);
@@ -94,16 +102,17 @@ mountTitlebar($("titlebar"), store, () => {
         );
         if (!ok) return false;
       }
-      await Promise.allSettled([terminal.kill(), lspClient.stopAll()]);
+      await Promise.allSettled([terminal.killAll(), lspClient.stopAll()]);
       return true;
     },
     onError: (msg) => dialogs.error(msg),
   });
-});
+};
+mountTitlebar($("titlebar"), store);
 updaterClient.start((state) => store.dispatch({ type: "update/state", state }));
 mountExplorer($("sidebar"), store, uc);
 mountSourceControl(store, uc, dialogs.error);
-mountEditorGroups($("editor"), store, uc, editor);
+mountEditorGroups($("editor"), store, uc, editor, onInstallUpdate);
 bottomPanel = mountBottomPanel(
   $("panel"),
   store,
@@ -119,8 +128,11 @@ bottomPanel = mountBottomPanel(
   (path, line, character) => void uc.openFileAt(path, line, character),
 );
 indexer.setDiagnosticsListener((diagsByFile) => bottomPanel?.replaceWorkspaceDiagnostics(diagsByFile));
-statusBar = mountStatusBar($("statusbar"), store, uc, dialogs.error);
-mountResizers($("sidebar"), $("panel"), () => editor.remeasure());
+statusBar = mountStatusBar($("statusbar"), store, uc, dialogs.error, $("sidebar"), $("editor-status-pill"));
+mountResizers($("sidebar"), $("panel"), () => {
+  editor.remeasure();
+  bottomPanel?.fitTerminal();
+});
 mountSettingsModal(store);
 registerShortcuts(store, uc);
 
@@ -180,13 +192,32 @@ async function updateTaskbarIcon(surface: string, border: string, fg: string, ac
   } catch {}
 }
 
-function applySettings(s: Settings) {
+function applySettings(s: Settings, prev?: Settings) {
   const animEnabled = s.animations ?? true;
   setAnimationsEnabled(animEnabled);
   if (!animEnabled) document.documentElement.setAttribute("data-no-anim", "true");
   else document.documentElement.removeAttribute("data-no-anim");
+
+  const compactOn = Boolean(s.compactMode);
+  const compactChanged = Boolean(prev && Boolean(prev.compactMode) !== compactOn);
+  const applyCompactAttr = () => {
+    if (compactOn) document.documentElement.setAttribute("data-compact", "true");
+    else document.documentElement.removeAttribute("data-compact");
+  };
+  if (compactChanged) {
+    animateCompactModeTransition($("titlebar"), $("statusbar"), $("app"), applyCompactAttr, compactOn, () => {
+      editor.remeasure();
+      bottomPanel?.fitTerminal();
+    });
+  } else {
+    applyCompactAttr();
+  }
+
   const root = document.documentElement.style;
   const activeTheme = findTheme(s.theme);
+  if (prev && prev.theme !== s.theme) {
+    animateThemeTransition();
+  }
   for (const k of appliedThemeVars) root.removeProperty(k);
   const synFn = activeTheme.colors["--syn-function"] ?? activeTheme.colors["--syn-fn"];
   const safeVarKeys = Object.keys(activeTheme.colors).filter((k) => k.startsWith("--"));
@@ -207,6 +238,14 @@ function applySettings(s: Settings) {
   const clampedOpacity = Math.max(50, Math.min(100, Math.round(Number(s.windowOpacity ?? 88) || 88)));
   const surfaceOpacity = Math.max(45, Math.min(100, clampedOpacity - 4));
   const blurOn = transparencyOn && Boolean(s.windowBlur);
+  if (
+    prev &&
+    (Boolean(prev.windowTransparency) !== transparencyOn ||
+      prev.windowOpacity !== s.windowOpacity ||
+      Boolean(prev.windowBlur) !== Boolean(s.windowBlur))
+  ) {
+    animateTransparencyTransition();
+  }
   if (transparencyOn) {
     document.documentElement.setAttribute("data-transparent", "true");
     root.setProperty("--window-opacity", `${clampedOpacity}%`);
@@ -229,10 +268,22 @@ function applySettings(s: Settings) {
   for (const [varName, value] of Object.entries(activeIconTheme.vars ?? {})) {
     root.setProperty(varName, value);
   }
+  if (prev && prev.iconTheme !== s.iconTheme) {
+    requestAnimationFrame(() => animateIconsTransition());
+  }
 
   root.setProperty("--editor-font", normalizeFontFamily(s.fontFamily));
   root.setProperty("--editor-font-size", `${s.fontSize}px`);
   root.setProperty("--ui-font-size", `${Math.max(10, Math.min(20, s.fontSize))}px`);
+  if (
+    prev &&
+    (prev.fontSize !== s.fontSize ||
+      prev.fontFamily !== s.fontFamily ||
+      prev.tabSize !== s.tabSize ||
+      prev.wordWrap !== s.wordWrap)
+  ) {
+    animateTypographyTransition();
+  }
   root.setProperty(
     "--cursor-transition",
     s.cursorSmooth ? "left 85ms cubic-bezier(0.22, 1, 0.36, 1), top 85ms cubic-bezier(0.22, 1, 0.36, 1)" : "none",
@@ -255,6 +306,7 @@ function applySettings(s: Settings) {
       accent: activeTheme.colors["--accent"] ?? "#5D9CEC",
       dark: activeTheme.dark,
       animations: s.animations ?? true,
+      compactMode: compactOn,
       transparent: transparencyOn,
       opacity: clampedOpacity,
     }));
@@ -282,7 +334,7 @@ store.subscribe((s, p) => {
       }
     });
   }
-  if (s.settings !== p.settings) applySettings(s.settings);
+  if (s.settings !== p.settings) applySettings(s.settings, p.settings);
   if (s.sidebarVisible !== p.sidebarVisible) {
     const appEl = $("app");
     const sidebarEl = $("sidebar");
@@ -338,7 +390,7 @@ void appWin.onCloseRequested(async (event) => {
         return;
       }
     }
-    await Promise.allSettled([terminal.kill(), lspClient.stopAll()]);
+    await Promise.allSettled([terminal.killAll(), lspClient.stopAll()]);
     await appWin.destroy();
   } catch {
     closingWindow = false;

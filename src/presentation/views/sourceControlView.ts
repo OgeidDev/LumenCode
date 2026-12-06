@@ -30,7 +30,15 @@ export function mountSourceControl(
   );
   document.body.append(el);
 
-  const getAnchor = () => document.querySelector<HTMLElement>("[data-git-trigger]");
+  const getAnchor = () => {
+    const candidates = Array.from(document.querySelectorAll<HTMLElement>("[data-git-trigger]"));
+    return (
+      candidates.find((node) => {
+        const r = node.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      }) ?? candidates[0] ?? null
+    );
+  };
 
   function positionPopover() {
     const anchor = getAnchor();
@@ -44,7 +52,7 @@ export function mountSourceControl(
     if (!store.getState().gitOpen) return;
     const target = e.target as HTMLElement | null;
     if (!target) return;
-    if (el.contains(target) || target.closest("[data-git-trigger]") || target.closest("dialog[open]")) return;
+    if (el.contains(target) || target.closest("[data-git-trigger], [data-git-toggle]") || target.closest("dialog[open]")) return;
     store.dispatch({ type: "git/open", open: false });
   });
 

@@ -345,6 +345,10 @@ pub(crate) fn validate_repo_rel_path(rel: &str) -> Result<PathBuf, String> {
     if rel.starts_with('-') || rel.starts_with('/') || rel.starts_with('\\') {
         return Err(format!("Ruta relativa no permitida: {rel}"));
     }
+    let bytes = rel.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(format!("Ruta con prefijo de unidad no permitida: {rel}"));
+    }
     let normalized = rel.replace('\\', "/");
     let mut clean = PathBuf::new();
     let mut count = 0usize;
