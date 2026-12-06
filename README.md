@@ -31,6 +31,7 @@ Queremos un editor que se sienta inmediato y que deje el protagonismo al código
 - Búsqueda y reemplazo, selección múltiple, plegado de código, deshacer y rehacer.
 - Apertura de archivos individuales o de proyectos completos.
 - Vista previa integrada de imágenes.
+- Soporte de dotfiles (por ejemplo `.env`): el scope del plugin FS permite componentes que empiezan por punto.
 
 ### Explorador de proyectos
 
