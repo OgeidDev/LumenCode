@@ -19,6 +19,9 @@
           if (t && t.animations === false) {
             document.documentElement.setAttribute("data-no-anim", "true");
           }
+          if (t && t.compactMode) {
+            document.documentElement.setAttribute("data-compact", "true");
+          }
           if (t && t.transparent) {
             document.documentElement.setAttribute("data-transparent", "true");
             root.setProperty("--window-opacity", (t.opacity || 88) + "%");
@@ -115,13 +118,17 @@
           stroke-linejoin="round"
         />
         <circle class="splash-dot" cx="58" cy="35" r="5.5" fill="var(--accent)" />
+        
       </svg>
     </div>
     <header id="titlebar" class="titlebar" data-tauri-drag-region></header>
     <div id="app">
       <aside id="sidebar" class="sidebar"></aside>
       <section class="workbench">
-        <main id="editor" class="editor-host"></main>
+        <div class="editor-stage">
+          <main id="editor" class="editor-host"></main>
+          <div id="editor-status-pill" class="editor-status-pill" hidden></div>
+        </div>
         <section id="panel" class="panel"></section>
       </section>
     </div>

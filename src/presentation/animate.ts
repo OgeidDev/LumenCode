@@ -687,3 +687,179 @@ export function animateGitPopoverOut(
     onComplete: finish,
   });
 }
+
+let themeTransitionTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Transición suave y minimalista cuando se cambian propiedades de interfaz en Ajustes. */
+export function animateCompactModeTransition(
+  titlebar: HTMLElement | null,
+  statusbar: HTMLElement | null,
+  appEl: HTMLElement | null,
+  applyDom: () => void,
+  enteringCompact: boolean,
+  onDone?: () => void,
+): void {
+  if (!shouldAnimate() || !appEl) {
+    applyDom();
+    onDone?.();
+    return;
+  }
+
+  const prevTop = appEl.getBoundingClientRect().top;
+  applyDom();
+  const nextTop = appEl.getBoundingClientRect().top;
+  const deltaY = prevTop - nextTop;
+
+  gsap.killTweensOf(appEl);
+  if (Math.abs(deltaY) > 0.5) {
+    gsap.fromTo(
+      appEl,
+      { y: deltaY },
+      {
+        y: 0,
+        duration: 0.34,
+        ease: "power3.out",
+        clearProps: "transform",
+        onComplete: () => onDone?.(),
+      },
+    );
+  } else {
+    onDone?.();
+  }
+
+  if (titlebar) {
+    gsap.killTweensOf(titlebar);
+    if (!enteringCompact) {
+      gsap.fromTo(
+        titlebar,
+        { y: -28, opacity: 0 },
+        {
+          y: 0,
+          opacity: 1,
+          duration: 0.32,
+          ease: "power3.out",
+          clearProps: "transform,opacity",
+        },
+      );
+    } else {
+      gsap.fromTo(
+        titlebar,
+        { y: 0, opacity: 1 },
+        {
+          y: -32,
+          opacity: 0,
+          duration: 0.26,
+          ease: "power2.out",
+          clearProps: "transform,opacity",
+        },
+      );
+    }
+  }
+
+  if (statusbar && !enteringCompact) {
+    gsap.killTweensOf(statusbar);
+    gsap.fromTo(
+      statusbar,
+      { y: 20, opacity: 0 },
+      {
+        y: 0,
+        opacity: 1,
+        duration: 0.3,
+        ease: "power3.out",
+        clearProps: "transform,opacity",
+      },
+    );
+  }
+
+  if (enteringCompact) {
+    const footer = document.querySelector<HTMLElement>(".sidebar-git-footer:not([hidden])");
+    if (footer) {
+      gsap.killTweensOf(footer);
+      gsap.fromTo(
+        footer,
+        { y: 10, opacity: 0 },
+        { y: 0, opacity: 1, duration: 0.28, ease: "power2.out", clearProps: "transform,opacity" },
+      );
+    }
+  }
+}
+
+export function animateThemeTransition(): void {
+  if (!shouldAnimate()) return;
+  const html = document.documentElement;
+  html.classList.add("ui-setting-transition");
+  if (themeTransitionTimer) clearTimeout(themeTransitionTimer);
+  themeTransitionTimer = setTimeout(() => {
+    html.classList.remove("ui-setting-transition");
+    themeTransitionTimer = null;
+  }, 300);
+
+  const appEl = document.getElementById("app");
+  if (appEl) {
+    gsap.killTweensOf(appEl, "opacity");
+    gsap.fromTo(
+      appEl,
+      { opacity: 0.92 },
+      { opacity: 1, duration: 0.24, ease: "power2.out", clearProps: "opacity" },
+    );
+  }
+}
+
+export function animateTransparencyTransition(): void {
+  if (!shouldAnimate()) return;
+  const html = document.documentElement;
+  html.classList.add("ui-setting-transition");
+  if (themeTransitionTimer) clearTimeout(themeTransitionTimer);
+  themeTransitionTimer = setTimeout(() => {
+    html.classList.remove("ui-setting-transition");
+    themeTransitionTimer = null;
+  }, 320);
+
+  const surfaces = document.querySelectorAll<HTMLElement>(".sidebar, .panel, .titlebar, .statusbar");
+  if (surfaces.length > 0) {
+    gsap.fromTo(
+      surfaces,
+      { scale: 0.994 },
+      { scale: 1, duration: 0.26, ease: "power2.out", clearProps: "transform" },
+    );
+  }
+}
+
+export function animateTypographyTransition(): void {
+  if (!shouldAnimate()) return;
+  const targets = document.querySelectorAll<HTMLElement>(".editor-group-body, .terminal-pane");
+  if (targets.length === 0) return;
+  gsap.fromTo(
+    targets,
+    { y: 3, opacity: 0.88 },
+    { y: 0, opacity: 1, duration: 0.2, ease: "power2.out", clearProps: "transform,opacity" },
+  );
+}
+
+export function animateIconsTransition(): void {
+  if (!shouldAnimate()) return;
+  const icons = Array.from(document.querySelectorAll<HTMLElement>("#sidebar .node-icon")).slice(0, 48);
+  if (icons.length === 0) return;
+  gsap.fromTo(
+    icons,
+    { scale: 0.78, opacity: 0.45 },
+    {
+      scale: 1,
+      opacity: 1,
+      duration: 0.24,
+      stagger: 0.006,
+      ease: "back.out(1.7)",
+      clearProps: "transform,opacity",
+    },
+  );
+}
+
+export function animateSettingCardPulse(card: HTMLElement | null): void {
+  if (!shouldAnimate() || !card) return;
+  gsap.killTweensOf(card, "scale,y");
+  gsap.fromTo(
+    card,
+    { scale: 0.992 },
+    { scale: 1, duration: 0.22, ease: "power2.out", clearProps: "transform" },
+  );
+}

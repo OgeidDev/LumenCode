@@ -42,23 +42,24 @@ export interface EditorPort {
   remeasure(): void;
 }
 
-export interface TerminalResult {
-  stdout: string[];
-  stderr: string[];
-  code: number;
+export interface PtySessionInfo {
+  id: number;
+  os: "windows" | "macos" | "linux";
+  shell: string;
+  shellName: string;
+  cwd: string;
 }
 
 export interface TerminalPort {
   readonly cwd: string;
-  readonly os: "windows" | "macos" | "linux";
-  readonly shell: string;
-  init(): Promise<void>;
   setCwd(path: string): void;
-  /** Formatea el prompt según la shell real del SO (`PS C:\ruta>`, `carpeta %` o `carpeta $`). */
-  formatPrompt(): string;
-  onOutput(cb: (line: string, isErr: boolean) => void): void;
-  kill(): Promise<void>;
-  run(line: string): Promise<TerminalResult>;
+  spawn(cols: number, rows: number, cwd?: string): Promise<PtySessionInfo>;
+  write(id: number, data: string): Promise<void>;
+  resize(id: number, cols: number, rows: number): Promise<void>;
+  kill(id: number): Promise<void>;
+  killAll(): Promise<void>;
+  onData(id: number, cb: (data: string) => void): () => void;
+  onExit(id: number, cb: (code: number | null) => void): () => void;
 }
 
 export interface SettingsRepository {

@@ -10,7 +10,7 @@ const BLOCKED_CTRL_KEYS = new Set([
 
 function isEditableTarget(target: EventTarget | null): boolean {
     if (!(target instanceof HTMLElement)) return false;
-    if (target.closest(".cm-editor")) return true;
+    if (target.closest(".cm-editor") || target.closest(".xterm")) return true;
     const tag = target.tagName;
     return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
 }
@@ -32,17 +32,18 @@ export function registerShortcuts(store: AppStore, uc: UseCases) {
         if (isAltGrEvent(e)) return;
         if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
 
+        const inTerminal = e.target instanceof HTMLElement && Boolean(e.target.closest(".xterm"));
         const k = e.key.toLowerCase();
         let action: (() => unknown) | null = null;
 
         if (e.shiftKey && k === "s") action = uc.saveActiveAs;
         else if (!e.shiftKey && k === "s") action = uc.saveActive;
-        else if (!e.shiftKey && k === "o") action = uc.openFileDialog;
+        else if (!inTerminal && !e.shiftKey && k === "o") action = uc.openFileDialog;
         else if (e.shiftKey && k === "o") action = uc.openFolder;
-        else if (!e.shiftKey && k === "n") action = () => uc.createEntry("file");
-        else if (!e.shiftKey && k === "w") action = () => { const st = store.getState(); if (st.activePath) return uc.closeTab(st.activePath, st.activeGroupId); };
+        else if (!inTerminal && !e.shiftKey && k === "n") action = () => uc.createEntry("file");
+        else if (!inTerminal && !e.shiftKey && k === "w") action = () => { const st = store.getState(); if (st.activePath) return uc.closeTab(st.activePath, st.activeGroupId); };
         else if (!e.shiftKey && k === "b") action = () => store.dispatch({ type: "sidebar/toggle" });
-        else if (!e.shiftKey && (e.code === "Backslash" || k === "\\")) action = () => uc.splitActiveGroup();
+        else if (!inTerminal && !e.shiftKey && (e.code === "Backslash" || k === "\\")) action = () => uc.splitActiveGroup();
         else if (e.shiftKey && k === "g") action = () => store.dispatch({ type: "git/toggle" });
         else if (!e.shiftKey && (e.code === "Backquote" || k === "ñ")) action = () => store.dispatch({ type: "panel/toggle" });
         else if (!e.shiftKey && k === ",") action = () => store.dispatch({ type: "settings/open", open: true });
@@ -71,20 +72,28 @@ export function registerShortcuts(store: AppStore, uc: UseCases) {
         if (e.defaultPrevented || isAltGrEvent(e)) return;
 
         const inEditor = e.target instanceof HTMLElement && Boolean(e.target.closest(".cm-editor"));
+        const inTerminal = e.target instanceof HTMLElement && Boolean(e.target.closest(".xterm"));
 
         if (
             e.key === "BrowserBack" ||
             e.key === "BrowserForward" ||
-            (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
-            BLOCKED_FUNCTION_KEYS.has(e.key)
+            (!inTerminal && e.altKey && !e.ctrlKey && !e.metaKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) ||
+            (!inTerminal && BLOCKED_FUNCTION_KEYS.has(e.key)) ||
+            (inTerminal && (e.key === "F5" || e.key === "F7"))
         ) {
             e.preventDefault();
             return;
         }
 
         if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
-
         const k = e.key.toLowerCase();
+        if (inTerminal) {
+            // Si xterm no consumió atajos destructivos del WebView (reload/devtools), bloquéalos aquí.
+            if (e.shiftKey && (k === "r" || k === "i" || k === "j")) {
+                e.preventDefault();
+            }
+            return;
+        }
         const browserOnlyOutsideEditor = (k === "h" || k === "d" || k === "l" || k === "f") && !inEditor;
         const blockedShiftCombo = e.shiftKey && !isEditableTarget(e.target);
 

@@ -1,9 +1,11 @@
+import gsap from "gsap";
 import type { AppState, EditorGroupNode } from "../../domain/types";
 import type { AppStore } from "../../application/reducer";
 import type { UseCases } from "../../application/useCases";
 import { fileNameOf } from "../../domain/path";
+import { createTabWheelTracker, resolveTabWheelDelta } from "../../domain/tabScroll";
 import { toRelativeRepoPath } from "../../infraestructure/gitClient";
-import { animateTabIn, animateTabOut, captureTabsFlip, playTabsFlip } from "../animate";
+import { animateTabIn, animateTabOut, captureTabsFlip, playTabsFlip, shouldAnimate } from "../animate";
 import { showContextMenu } from "../contextMenu";
 import { cx, h, iconButton } from "../dom";
 import { ICONS } from "../icons";
@@ -11,7 +13,9 @@ import { beginEditorDrag, endEditorDrag, getActiveEditorDrag, onEditorDragEnd } 
 
 export interface EditorGroupTabBar {
   readonly el: HTMLElement;
+  readonly actionsEl: HTMLElement;
   update(group: EditorGroupNode, state: AppState, isFocusedGroup: boolean): void;
+  refreshOverflow(): void;
   dispose(): void;
 }
 
@@ -26,6 +30,121 @@ export function createEditorGroupTabBar(
   }) as HTMLButtonElement;
   const actions = h("div", { class: "group-tab-actions" }, splitBtn);
   const el = h("div", { class: "group-tabbar" }, list, actions);
+
+  // Estado para scroll horizontal suave con GSAP (respetando gestos nativos del touchpad)
+  const wheelTracker = createTabWheelTracker();
+  let scrollTarget = 0;
+  let isTweeningScroll = false;
+  let fadeRaf: number | null = null;
+  let fadeSettleTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const updateScrollFade = () => {
+    const compactOn = Boolean(store.getState().settings.compactMode);
+    if (!compactOn) {
+      list.classList.remove("can-scroll-left", "can-scroll-right");
+      return;
+    }
+    const maxScroll = list.scrollWidth - list.clientWidth;
+    if (maxScroll <= 2) {
+      list.classList.remove("can-scroll-left", "can-scroll-right");
+      return;
+    }
+    list.classList.toggle("can-scroll-left", list.scrollLeft > 2);
+    list.classList.toggle("can-scroll-right", list.scrollLeft < maxScroll - 2);
+  };
+
+  const scheduleUpdateFade = () => {
+    if (fadeRaf !== null) cancelAnimationFrame(fadeRaf);
+    fadeRaf = requestAnimationFrame(() => {
+      fadeRaf = null;
+      updateScrollFade();
+    });
+  };
+
+  const stopSmoothScroll = () => {
+    if (isTweeningScroll) {
+      gsap.killTweensOf(list, "scrollLeft");
+      isTweeningScroll = false;
+    }
+  };
+
+  const nudgeBoundary = (direction: -1 | 1) => {
+    if (!shouldAnimate()) return;
+    const tabs = Array.from(list.children) as HTMLElement[];
+    if (tabs.length === 0) return;
+    gsap.killTweensOf(tabs, "x");
+    gsap.fromTo(
+      tabs,
+      { x: direction * -5 },
+      { x: 0, duration: 0.28, ease: "power2.out", clearProps: "x" },
+    );
+  };
+
+  const animateScrollTo = (targetLeft: number, duration = 0.36) => {
+    const maxScroll = Math.max(0, list.scrollWidth - list.clientWidth);
+    const clamped = Math.max(0, Math.min(maxScroll, targetLeft));
+    scrollTarget = clamped;
+
+    if (!shouldAnimate()) {
+      stopSmoothScroll();
+      list.scrollLeft = clamped;
+      updateScrollFade();
+      return;
+    }
+
+    isTweeningScroll = true;
+    gsap.to(list, {
+      scrollLeft: clamped,
+      duration,
+      ease: "power3.out",
+      overwrite: "auto",
+      onUpdate: updateScrollFade,
+      onComplete: () => {
+        isTweeningScroll = false;
+        updateScrollFade();
+      },
+    });
+  };
+
+  const onWheel = (e: WheelEvent) => {
+    // El scroll horizontal con rueda vertical y el degradado aplican con Modo Compacto activo
+    if (!store.getState().settings.compactMode) return;
+    const maxScroll = list.scrollWidth - list.clientWidth;
+    if (maxScroll <= 2) return;
+
+    const delta = resolveTabWheelDelta(
+      {
+        deltaX: e.deltaX,
+        deltaY: e.deltaY,
+        deltaMode: e.deltaMode,
+        shiftKey: e.shiftKey,
+        timeStamp: e.timeStamp,
+      },
+      wheelTracker,
+    );
+
+    if (delta === null) {
+      // Gestos nativos de touchpad: cancelamos cualquier animación pendiente y dejamos actuar al SO
+      stopSmoothScroll();
+      return;
+    }
+
+    e.preventDefault();
+    const base = isTweeningScroll ? scrollTarget : list.scrollLeft;
+    const next = Math.max(0, Math.min(maxScroll, base + delta));
+
+    if (Math.abs(next - base) < 0.5) {
+      nudgeBoundary(delta > 0 ? 1 : -1);
+      return;
+    }
+
+    animateScrollTo(next, 0.36);
+  };
+
+  list.addEventListener("wheel", onWheel, { passive: false });
+  list.addEventListener("scroll", updateScrollFade, { passive: true });
+  const resizeObserver = new ResizeObserver(scheduleUpdateFade);
+  resizeObserver.observe(list);
 
   const clearDropVisuals = () => {
     list.classList.remove("tabbar-drop-hover");
@@ -64,6 +183,29 @@ export function createEditorGroupTabBar(
 
   let prevTabPaths: string[] = [];
   let prevActivePath: string | null = null;
+
+  function scrollActiveIntoView() {
+    const activeEl = list.querySelector<HTMLElement>(".tab.active");
+    if (!activeEl) return;
+    const maxScroll = list.scrollWidth - list.clientWidth;
+    if (maxScroll <= 2) {
+      scheduleUpdateFade();
+      return;
+    }
+    const pad = store.getState().settings.compactMode ? 28 : 8;
+    const itemLeft = activeEl.offsetLeft;
+    const itemRight = itemLeft + activeEl.offsetWidth;
+    const viewLeft = list.scrollLeft;
+    const viewRight = viewLeft + list.clientWidth;
+
+    if (itemLeft < viewLeft + pad) {
+      animateScrollTo(itemLeft - pad, 0.34);
+    } else if (itemRight > viewRight - pad) {
+      animateScrollTo(itemRight - list.clientWidth + pad, 0.34);
+    } else {
+      scheduleUpdateFade();
+    }
+  }
 
   function patchExistingTabs(group: EditorGroupNode, state: AppState, isFocusedGroup: boolean) {
     const g = state.git;
@@ -117,8 +259,10 @@ export function createEditorGroupTabBar(
     }
 
     if (group.activePath !== prevActivePath) {
-      list.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      scrollActiveIntoView();
       prevActivePath = group.activePath;
+    } else {
+      scheduleUpdateFade();
     }
     splitBtn.disabled = group.tabs.length === 0;
   }
@@ -253,12 +397,13 @@ export function createEditorGroupTabBar(
       }),
     );
 
-    list.querySelector(".tab.active")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    scrollActiveIntoView();
     splitBtn.disabled = group.tabs.length === 0;
   }
 
   return {
     el,
+    actionsEl: actions,
     update(group, state, isFocusedGroup) {
       const listChanged =
         group.tabs.length !== prevTabPaths.length ||
@@ -284,12 +429,27 @@ export function createEditorGroupTabBar(
         for (const node of added) animateTabIn(node);
         prevTabPaths = [...group.tabs];
         prevActivePath = group.activePath;
+        scheduleUpdateFade();
+        if (fadeSettleTimer) clearTimeout(fadeSettleTimer);
+        fadeSettleTimer = setTimeout(() => {
+          fadeSettleTimer = null;
+          updateScrollFade();
+        }, 260);
         return;
       }
 
       patchExistingTabs(group, state, isFocusedGroup);
     },
+    refreshOverflow() {
+      scheduleUpdateFade();
+    },
     dispose() {
+      stopSmoothScroll();
+      if (fadeRaf !== null) cancelAnimationFrame(fadeRaf);
+      if (fadeSettleTimer !== null) clearTimeout(fadeSettleTimer);
+      resizeObserver.disconnect();
+      list.removeEventListener("wheel", onWheel);
+      list.removeEventListener("scroll", updateScrollFade);
       unsubDragEnd();
       clearDropVisuals();
     },

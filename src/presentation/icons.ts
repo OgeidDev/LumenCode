@@ -207,16 +207,17 @@ function renderFileSvg(spec: IconSpec): string {
   if (spec?.svg) {
     const safeSvg = sanitizeSvgFragment(spec.svg);
     if (safeSvg) {
-      return `<svg width="14" height="14" viewBox="0 0 16 16" style="color:${color}">${safeSvg}</svg>`;
+      return `<svg width="16" height="16" viewBox="0 0 16 16" style="color:${color}">${safeSvg}</svg>`;
     }
   }
   if (!spec?.badge) {
-    return `<svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="${color}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 1.8h5.2l3.2 3.2v9.2H3.8z"/><path d="M9 1.8v3.2h3.2"/></svg>`;
+    return `<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="${color}" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3.8 1.8h5.2l3.2 3.2v9.2H3.8z"/><path d="M9 1.8v3.2h3.2"/></svg>`;
   }
 
   const len = spec.badge.length;
-  const fontSize = len >= 3 ? "5.8" : len === 2 ? "6.8" : "8";
-  return `<svg width="14" height="14" viewBox="0 0 16 16" style="flex:none"><text x="8" y="11.2" text-anchor="middle" font-size="${fontSize}" font-weight="800" font-family="var(--editor-font, monospace)" fill="${color}">${escapeXml(spec.badge)}</text></svg>`;
+  const fontSize = len >= 3 ? "7.2" : len === 2 ? "9.0" : "11.2";
+  const y = len >= 3 ? "11.4" : len === 2 ? "11.8" : "12.2";
+  return `<svg width="16" height="16" viewBox="0 0 16 16" style="flex:none"><text x="8" y="${y}" text-anchor="middle" font-size="${fontSize}" font-weight="800" font-family="var(--editor-font, monospace)" fill="${color}">${escapeXml(spec.badge)}</text></svg>`;
 }
 
 export function iconForFolder(name: string, open: boolean, theme: IconThemeManifest): string {

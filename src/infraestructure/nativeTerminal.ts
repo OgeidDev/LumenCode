@@ -1,96 +1,152 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { TerminalPort, TerminalResult } from "../application/ports";
-import { fileNameOf } from "../domain/path";
+import type { PtySessionInfo, TerminalPort } from "../application/ports";
 
-interface RustTerminalInfo {
-    os: "windows" | "macos" | "linux";
-    shell: string;
-    cwd: string;
+interface RustPtySpawnInfo {
+  id: number;
+  os: "windows" | "macos" | "linux";
+  shell: string;
+  shell_name: string;
+  cwd: string;
 }
 
-interface RustTerminalOutput {
-    cwd: string;
-    stdout: string[];
-    stderr: string[];
-    code: number;
+interface PtyDataPayload {
+  id: number;
+  data: string;
 }
 
-interface StreamPayload {
-    text: string;
-    is_err: boolean;
-}
-
-function guessOn(): "windows" | "macos" | "linux" {
-    const ua = navigator.userAgent.toLowerCase();
-    if (ua.includes("win")) return "windows";
-    if (ua.includes("mac")) return "macos";
-    return "linux";
+interface PtyExitPayload {
+  id: number;
+  code: number | null;
 }
 
 export class NativeTerminal implements TerminalPort {
-    cwd: string;
-    os: "windows" | "macos" | "linux";
-    shell: string;
-    private listener?: (line: string, isErr: boolean) => void;
-    private cwdVersion = 0;
+  cwd = "";
+  private dataListeners = new Map<number, (data: string) => void>();
+  private exitListeners = new Map<number, (code: number | null) => void>();
+  private pendingData = new Map<number, string[]>();
+  private pendingExit = new Map<number, number | null>();
+  private writeQueues = new Map<number, Promise<void>>();
+  private ready: Promise<void>;
 
-    constructor() {
-        this.os = guessOn();
-        this.cwd = this.os === "windows" ? "C:\\" : "/";
-        this.shell = this.os === "windows" ? "powershell.exe" : this.os === "macos" ? "/bin/zsh" : "/bin/bash";
-
-        void listen<StreamPayload>("terminal:line", (ev) => {
-            this.listener?.(ev.payload.text, ev.payload.is_err);
-        });
-    }
-
-    async init(): Promise<void> {
-        const ver = this.cwdVersion;
-        const info = await invoke<RustTerminalInfo>("terminal_init");
-        this.os = info.os;
-        this.shell = info.shell;
-        if (ver === this.cwdVersion) {
-            this.cwd = info.cwd;
+  constructor() {
+    this.ready = Promise.all([
+      listen<PtyDataPayload>("pty:data", (ev) => {
+        const { id, data } = ev.payload;
+        const cb = this.dataListeners.get(id);
+        if (cb) {
+          cb(data);
+        } else {
+          // Búfer temporal por si llegan bytes iniciales antes de registrar onData(id)
+          let buf = this.pendingData.get(id);
+          if (!buf) {
+            buf = [];
+            this.pendingData.set(id, buf);
+          }
+          if (buf.length < 256) buf.push(data);
         }
-    }
-
-    setCwd(path: string): void {
-        this.cwdVersion += 1;
-        this.cwd = path;
-    }
-
-    onOutput(cb: (line: string, isErr: boolean) => void): void {
-        this.listener = cb;
-    }
-
-    async kill(): Promise<void> {
-        await invoke("terminal_kill");
-    }
-
-    formatPrompt(): string {
-        if (this.os === "windows") return `PS ${this.cwd}>`;
-        const folder = fileNameOf(this.cwd) || "/";
-        const isZsh = this.shell.endsWith("zsh") || this.os === "macos";
-        return isZsh ? `${folder} %` : `${folder} $`;
-    }
-
-    async run(line: string): Promise<TerminalResult> {
-        if (!line.trim()) return { stdout: [], stderr: [], code: 0 };
-        const ver = this.cwdVersion;
-        const res = await invoke<RustTerminalOutput>("terminal_exec", {
-            cwd: this.cwd,
-            line,
-        });
-
-        if (ver === this.cwdVersion) {
-            this.cwd = res.cwd;
+      }),
+      listen<PtyExitPayload>("pty:exit", (ev) => {
+        const { id, code } = ev.payload;
+        this.writeQueues.delete(id);
+        const cb = this.exitListeners.get(id);
+        if (cb) {
+          cb(code ?? null);
+        } else {
+          this.pendingExit.set(id, code ?? null);
         }
+      }),
+    ])
+      .then(() => {})
+      .catch(() => {});
+  }
 
-        return {
-            stdout: res.stdout,
-            stderr: res.stderr,
-            code: res.code,
-        };
+  setCwd(path: string): void {
+    this.cwd = path;
+  }
+
+  async spawn(cols: number, rows: number, cwd?: string): Promise<PtySessionInfo> {
+    await this.ready;
+    const targetCwd = cwd ?? (this.cwd || null);
+    const info = await invoke<RustPtySpawnInfo>("pty_spawn", {
+      cwd: targetCwd,
+      cols: Math.max(2, Math.round(cols)),
+      rows: Math.max(1, Math.round(rows)),
+    });
+    if (!this.cwd) {
+      this.cwd = info.cwd;
     }
+    return {
+      id: info.id,
+      os: info.os,
+      shell: info.shell,
+      shellName: info.shell_name,
+      cwd: info.cwd,
+    };
+  }
+
+  write(id: number, data: string): Promise<void> {
+    if (!data) return Promise.resolve();
+    // Cola FIFO por sesión para garantizar que el orden de teclas nunca se invierta por IPC asíncrono
+    const prev = this.writeQueues.get(id) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(() => invoke<void>("pty_write", { id, data }));
+    this.writeQueues.set(id, next);
+    return next;
+  }
+
+  async resize(id: number, cols: number, rows: number): Promise<void> {
+    await invoke("pty_resize", {
+      id,
+      cols: Math.max(2, Math.round(cols)),
+      rows: Math.max(1, Math.round(rows)),
+    });
+  }
+
+  async kill(id: number): Promise<void> {
+    this.dataListeners.delete(id);
+    this.exitListeners.delete(id);
+    this.pendingData.delete(id);
+    this.pendingExit.delete(id);
+    this.writeQueues.delete(id);
+    await invoke("pty_kill", { id });
+  }
+
+  async killAll(): Promise<void> {
+    this.dataListeners.clear();
+    this.exitListeners.clear();
+    this.pendingData.clear();
+    this.pendingExit.clear();
+    this.writeQueues.clear();
+    await invoke("pty_kill_all");
+  }
+
+  onData(id: number, cb: (data: string) => void): () => void {
+    this.dataListeners.set(id, cb);
+    const buffered = this.pendingData.get(id);
+    if (buffered) {
+      this.pendingData.delete(id);
+      for (const chunk of buffered) cb(chunk);
+    }
+    return () => {
+      if (this.dataListeners.get(id) === cb) {
+        this.dataListeners.delete(id);
+      }
+    };
+  }
+
+  onExit(id: number, cb: (code: number | null) => void): () => void {
+    this.exitListeners.set(id, cb);
+    if (this.pendingExit.has(id)) {
+      const code = this.pendingExit.get(id) ?? null;
+      this.pendingExit.delete(id);
+      cb(code);
+    }
+    return () => {
+      if (this.exitListeners.get(id) === cb) {
+        this.exitListeners.delete(id);
+      }
+    };
+  }
 }

@@ -196,16 +196,64 @@ export function mountExplorer(el: HTMLElement, store: AppStore, uc: UseCases) {
         treeEl.replaceChildren(...renderNode(root, 0, s, gitMaps, true));
     }
 
+    function patchRowsInPlace(s: AppState) {
+        if (!s.rootPath) return;
+        const gitMaps = buildGitMaps(s);
+        const rows = Array.from(treeEl.children) as HTMLElement[];
+        for (const row of rows) {
+            const nodePath = row.dataset.flipId;
+            if (!nodePath) continue;
+            const isDir = row.classList.contains("dir");
+            const isRoot = row.classList.contains("root");
+
+            row.classList.toggle("active", s.activePath === nodePath);
+
+            const rawRel = gitMaps.repoRoot ? toRelativeRepoPath(gitMaps.repoRoot, nodePath) : null;
+            const rel = rawRel ? (gitMaps.isWin ? rawRel.toLowerCase() : rawRel) : null;
+            const gitEntry = !isDir && rel ? gitMaps.fileMap.get(rel) : undefined;
+            const dirDirty = isDir && !isRoot && rel ? gitMaps.dirtyDirs.has(rel) : false;
+
+            const labelEl = row.querySelector<HTMLElement>(".label");
+            if (labelEl) {
+                labelEl.className = cx("label", gitEntry && `git-label-${gitEntry.status}`);
+            }
+
+            const existingBadge = row.querySelector<HTMLElement>(".git-badge");
+            if (gitEntry) {
+                if (existingBadge) {
+                    existingBadge.className = `git-badge git-${gitEntry.status}`;
+                    existingBadge.textContent = gitEntry.status;
+                } else {
+                    row.append(h("span", { class: `git-badge git-${gitEntry.status}` }, gitEntry.status));
+                }
+            } else {
+                existingBadge?.remove();
+            }
+
+            const existingDot = row.querySelector<HTMLElement>(".git-folder-dot");
+            if (dirDirty && !existingDot) {
+                row.append(h("span", { class: "git-folder-dot" }, "●"));
+            } else if (!dirDirty && existingDot) {
+                existingDot.remove();
+            }
+        }
+    }
+
     render(store.getState());
     store.subscribe((s, p) => {
-        if (
+        const structureChanged =
             s.tree !== p.tree ||
             s.expanded !== p.expanded ||
             s.rootPath !== p.rootPath ||
-            s.activePath !== p.activePath ||
-            s.settings.iconTheme !== p.settings.iconTheme ||
-            s.git !== p.git
-        ) {
+            s.settings.iconTheme !== p.settings.iconTheme;
+        const decorChanged = s.activePath !== p.activePath || s.git !== p.git;
+
+        if (!structureChanged && decorChanged) {
+            patchRowsInPlace(s);
+            return;
+        }
+
+        if (structureChanged) {
             const expandedChanged = s.expanded !== p.expanded && s.rootPath === p.rootPath;
             const collapsedPaths = expandedChanged
                 ? [...p.expanded].filter((path) => !s.expanded.has(path))
