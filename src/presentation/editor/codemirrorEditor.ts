@@ -16,6 +16,7 @@ import { createPasteIndentExtension } from "./pasteIndent";
 import { indentGuidesExtension } from "./indentGuides";
 import { errorLensExtension, lspDiagnosticsToLumen, setDiagnosticsEffect, type LumenDiagnostic } from "./errorLens";
 import { animateEditorContentIn, animateEditorContentOut } from "../animate";
+import { attachSmoothScroll } from "../smoothScroll";
 import { h } from "../dom";
 import { createDiffPreviewHost } from "./diffViewer";
 import { createGitConflictExtension } from "./gitConflicts";
@@ -154,82 +155,47 @@ const smoothCaret = ViewPlugin.fromClass(
     },
 );
 
-/** Efecto rebote elastico  */
+/** Smooth scrolling independiente de Hz + rebote elástico + recorte limpio del gutter en scroll horizontal */
 const elasticOverscroll = ViewPlugin.fromClass(
     class {
-        private ox = 0;
-        private oy = 0;
-        private raf = 0;
+        private disposeScroll: () => void;
         private scroller: HTMLElement;
-        private target: HTMLElement;
+        private view: EditorView;
 
         constructor(view: EditorView) {
+            this.view = view;
             this.scroller = view.scrollDOM;
-            this.target = view.contentDOM.parentElement ?? view.contentDOM;
-            this.scroller.addEventListener("wheel", this.onWheel, { passive: false });
+            const target = view.contentDOM.parentElement ?? view.contentDOM;
+            this.disposeScroll = attachSmoothScroll(this.scroller, { elasticTarget: target });
+            this.scroller.addEventListener("scroll", this.syncGutterClip, { passive: true });
+            this.syncGutterClip();
         }
 
-        private onWheel = (e: WheelEvent) => {
-            const { scrollTop, scrollLeft, scrollHeight, scrollWidth, clientHeight, clientWidth } = this.scroller;
-            const maxTop = Math.max(0, scrollHeight - clientHeight);
-            const maxLeft = Math.max(0, scrollWidth - clientWidth);
-
-            const atTop = scrollTop <= 0 && e.deltaY < 0;
-            const atBottom = scrollTop >= maxTop - 1 && e.deltaY > 0;
-            const atLeft = scrollLeft <= 0 && e.deltaX < 0;
-            const atRight = scrollLeft >= maxLeft - 1 && e.deltaX > 0;
-
-            let hooked = false;
-
-            // Eje vertical (arriba / abajo) o cuando ya está estirado
-            if (atTop || atBottom || Math.abs(this.oy) > 0.5) {
-                const resistance = 1 / (1 + Math.abs(this.oy) / 85);
-                this.oy = Math.max(-90, Math.min(90, this.oy - e.deltaY * 0.35 * resistance));
-                hooked = true;
-            }
-
-            // Eje horizontal (izquierda / derecha) o cuando ya está estirado
-            if (atLeft || atRight || Math.abs(this.ox) > 0.5) {
-                const resistance = 1 / (1 + Math.abs(this.ox) / 85);
-                this.ox = Math.max(-70, Math.min(70, this.ox - e.deltaX * 0.35 * resistance));
-                hooked = true;
-            }
-
-            if (hooked) {
-                // Si no hay más recorrido real, evitamos que el evento se pierda
-                if ((atTop || atBottom) && (atLeft || atRight || e.deltaX === 0)) {
-                    e.preventDefault();
-                }
-                this.applyTransform();
-                if (!this.raf) this.raf = requestAnimationFrame(this.springBack);
+        private syncGutterClip = () => {
+            const left = this.scroller.scrollLeft;
+            const gutters = this.scroller.querySelector<HTMLElement>(".cm-gutters");
+            if (left > 0.5) {
+                const clipContent = `inset(0 0 0 ${left}px)`;
+                this.view.contentDOM.style.clipPath = clipContent;
+                const gutterW = gutters ? gutters.offsetWidth : 0;
+                const clipLayer = `inset(0 0 0 ${left + gutterW}px)`;
+                this.scroller.querySelectorAll<HTMLElement>(".cm-selectionLayer, .cm-cursorLayer").forEach((layer) => {
+                    layer.style.clipPath = clipLayer;
+                });
+                gutters?.classList.add("is-scrolled-x");
+            } else {
+                this.view.contentDOM.style.clipPath = "";
+                this.scroller.querySelectorAll<HTMLElement>(".cm-selectionLayer, .cm-cursorLayer").forEach((layer) => {
+                    layer.style.clipPath = "";
+                });
+                gutters?.classList.remove("is-scrolled-x");
             }
         };
-
-        private springBack = () => {
-            // Física de resorte suave de regreso a (0, 0)
-            this.ox *= 0.82;
-            this.oy *= 0.82;
-
-            if (Math.abs(this.ox) < 0.4 && Math.abs(this.oy) < 0.4) {
-                this.ox = 0;
-                this.oy = 0;
-                this.target.style.transform = "";
-                this.raf = 0;
-                return;
-            }
-
-            this.applyTransform();
-            this.raf = requestAnimationFrame(this.springBack);
-        };
-
-        private applyTransform() {
-            this.target.style.transform = `translate3d(${this.ox.toFixed(2)}px, ${this.oy.toFixed(2)}px, 0)`;
-        }
 
         destroy() {
-            this.scroller.removeEventListener("wheel", this.onWheel);
-            if (this.raf) cancelAnimationFrame(this.raf);
-            this.target.style.transform = "";
+            this.scroller.removeEventListener("scroll", this.syncGutterClip);
+            this.view.contentDOM.style.clipPath = "";
+            this.disposeScroll();
         }
     },
 );
