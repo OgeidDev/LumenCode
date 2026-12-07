@@ -5,6 +5,7 @@ import type { AppStore } from "../../application/reducer";
 import type { UseCases } from "../../application/useCases";
 import { toRelativeRepoPath } from "../../infraestructure/gitClient";
 import { animateCaelestiaItems, animateCaelestiaItemsOut, captureTabsFlip, playTabsFlip } from "../animate";
+import { attachSmoothScroll } from "../smoothScroll";
 import { cx, h, iconButton } from "../dom";
 import { ICONS, iconForFile, iconForFolder } from "../icons";
 import { findIconTheme } from "../../infraestructure/iconThemeRepository";
@@ -13,6 +14,7 @@ import { beginEditorDrag, endEditorDrag, onEditorDragEnd } from "../editor/tabDr
 
 export function mountExplorer(el: HTMLElement, store: AppStore, uc: UseCases) {
     const treeEl = h("div", { class: "tree", role: "tree", tabIndex: 0 });
+    attachSmoothScroll(treeEl);
     let selectedNode: FileNode | null = null;
 
     treeEl.addEventListener("keydown", (e) => {

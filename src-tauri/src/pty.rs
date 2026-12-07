@@ -165,22 +165,38 @@ fn shell_display_name(shell_path: &str) -> String {
     lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
 }
 
+fn is_appimage_mount_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    if s.starts_with("/tmp/.mount_") {
+        return true;
+    }
+    if let Ok(appdir) = std::env::var("APPDIR") {
+        let trimmed = appdir.trim();
+        if !trimmed.is_empty() && path.starts_with(trimmed) {
+            return true;
+        }
+    }
+    false
+}
+
 fn resolve_valid_cwd(cwd: Option<&str>) -> String {
     if let Some(raw) = cwd {
         let trimmed = raw.trim();
-        if !trimmed.is_empty() && Path::new(trimmed).is_dir() {
-            return trimmed.to_string();
+        let candidate = Path::new(trimmed);
+        if !trimmed.is_empty() && candidate.is_dir() && !is_appimage_mount_path(candidate) {
+            return clean_win_path(trimmed.to_string());
         }
     }
-    if let Ok(cur) = std::env::current_dir() {
-        if cur.is_dir() {
-            return clean_win_path(cur.to_string_lossy().into_owned());
-        }
-    }
+    // Sin proyecto abierto, abre siempre en la carpeta personal del usuario
+    // (nunca en la carpeta del ejecutable de LumenCode, `/` ni `/tmp/.mount_...`).
     std::env::var("USERPROFILE")
         .or_else(|_| std::env::var("HOME"))
         .ok()
-        .filter(|p| Path::new(p).is_dir())
+        .filter(|p| {
+            let path = Path::new(p);
+            path.is_dir() && !is_appimage_mount_path(path)
+        })
+        .map(clean_win_path)
         .unwrap_or_else(|| {
             if cfg!(target_os = "windows") {
                 "C:\\".to_string()
@@ -490,6 +506,21 @@ mod tests {
 
         let valid = resolve_valid_cwd(Some("/definitely/does/not/exist/lumen_pty"));
         assert!(Path::new(&valid).is_dir());
+
+        assert!(is_appimage_mount_path(Path::new("/tmp/.mount_lumenc08niKl/usr")));
+        assert!(!is_appimage_mount_path(Path::new("/home/user/projects")));
+        let from_mount = resolve_valid_cwd(Some("/tmp/.mount_lumenc08niKl/usr"));
+        assert!(!from_mount.starts_with("/tmp/.mount_"));
+        assert!(Path::new(&from_mount).is_dir());
+
+        // Sin proyecto (None), debe resolver al directorio personal del usuario si existe
+        let default_cwd = resolve_valid_cwd(None);
+        assert!(Path::new(&default_cwd).is_dir());
+        if let Ok(home) = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")) {
+            if Path::new(&home).is_dir() {
+                assert_eq!(default_cwd, clean_win_path(home));
+            }
+        }
     }
 
     #[cfg(not(target_os = "windows"))]

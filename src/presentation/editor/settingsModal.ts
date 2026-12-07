@@ -29,6 +29,7 @@ import {
 import { cx, h } from "../dom";
 import { iconForFile, iconForFolder } from "../icons";
 import { animateFadeSlide, animateSettingCardPulse, closePrettyModal, openPrettyModal } from "../animate";
+import { attachSmoothScroll } from "../smoothScroll";
 
 type SectionId = "editor" | "appearance" | "extensions" | "keybindings" | "credits";
 
@@ -92,6 +93,7 @@ export function mountSettingsModal(store: AppStore) {
 
   const navEl = h("nav", { class: "settings-nav" });
   const contentEl = h("div", { class: "settings-content" });
+  attachSmoothScroll(contentEl);
   const close = () => store.dispatch({ type: "settings/open", open: false });
 
   const dlg = h(
@@ -858,7 +860,7 @@ export function mountSettingsModal(store: AppStore) {
                 "div",
                 { class: "credits-title-row" },
                 h("span", { class: "credits-name" }, "LumenCode"),
-                h("span", { class: "credits-pill" }, "v0.8.0"),
+                h("span", { class: "credits-pill" }, "v0.8.1"),
               ),
               h(
                 "div",

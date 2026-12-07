@@ -1,0 +1,28 @@
+# Maintainer: OgeidDev <https://github.com/OgeidDev/LumenCode>
+pkgname=lumencode-bin
+pkgver=0.8.0
+pkgrel=1
+pkgdesc="Editor de código minimalista construido con Tauri, CodeMirror 6 y terminal PTY nativa"
+arch=('x86_64')
+url="https://github.com/OgeidDev/LumenCode"
+license=('GPL-3.0-only')
+depends=(
+  'webkit2gtk-4.1'
+  'gtk3'
+  'openssl'
+  'libayatana-appindicator'
+)
+provides=('lumencode')
+conflicts=('lumencode')
+options=('!strip' '!emptydirs')
+source_x86_64=("${pkgname}-${pkgver}.deb::${url}/releases/download/v${pkgver}/LumenCode_${pkgver}_amd64.deb")
+sha256sums_x86_64=('4441e13b11778d08c0822e0acc787ec708550ed868e84cf74fccf166d4561717')
+
+package() {
+  tar -xf "${srcdir}/data.tar."* -C "${pkgdir}/"
+
+  # Alias CLI conveniente: permite abrir desde terminal con `lumencode` además de `lumen`
+  if [[ -f "${pkgdir}/usr/bin/lumen" && ! -e "${pkgdir}/usr/bin/lumencode" ]]; then
+    ln -s /usr/bin/lumen "${pkgdir}/usr/bin/lumencode"
+  fi
+}

@@ -462,6 +462,9 @@ html[data-no-anim="true"] .tabs { transition: none; }
 :root[data-no-anim="true"] .editor-group,
 :root[data-no-anim="true"] .split-divider::after { transition: none; }
 .editor-host .cm-editor { flex: 1; min-height: 0; height: 100%; }
+.editor-host .cm-gutters.is-scrolled-x {
+  border-right: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+}
 .editor-host .cm-line { padding-left: 6px; }
 .editor-host .cm-indent-guided { background-repeat: no-repeat; }
 .cm-foldGutter .cm-gutterElement {

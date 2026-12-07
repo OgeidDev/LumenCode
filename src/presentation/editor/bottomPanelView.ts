@@ -115,7 +115,6 @@ interface TermTab {
     xterm: Terminal;
     fit: FitAddon;
     exited: boolean;
-    touched: boolean;
     disposed: boolean;
     lastCols: number;
     lastRows: number;
@@ -284,7 +283,6 @@ function createTerminalManager(
             await termPort.kill(oldId).catch(() => {});
         }
         if (tab.disposed) return;
-        tab.touched = false;
         tab.xterm.reset();
         await spawnForTab(tab, cwd);
     };
@@ -357,7 +355,6 @@ function createTerminalManager(
             xterm,
             fit,
             exited: false,
-            touched: false,
             disposed: false,
             lastCols: 0,
             lastRows: 0,
@@ -418,7 +415,6 @@ function createTerminalManager(
                 return;
             }
             if (tab.ptyId === null) return;
-            tab.touched = true;
 
             if (data.includes("\r")) {
                 const hint = lineHintBuf.trim();
@@ -562,10 +558,10 @@ function createTerminalManager(
 
     const onWorkspaceChanged = (root: string | null) => {
         if (!root) return;
-        // Si solo existe la terminal inicial y el usuario aún no escribió nada en ella,
-        // la reiniciamos automáticamente en la nueva carpeta del proyecto.
-        if (tabs.length === 1 && !tabs[0].touched) {
-            void restartTab(tabs[0], root);
+        // Al abrir o cambiar de proyecto, sincroniza la terminal activa dentro de la nueva carpeta
+        const active = getActiveTab();
+        if (active) {
+            void restartTab(active, root);
         }
     };
 
