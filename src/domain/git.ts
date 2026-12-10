@@ -100,71 +100,169 @@ interface RawOp {
   text: string;
 }
 
-function computeOps(a: string[], b: string[]): RawOp[] {
-  const n = a.length;
-  const m = b.length;
-
-  // Para archivos muy grandes evita matriz cuadrática
-  if (n * m > 1_200_000) {
-    const ops: RawOp[] = [];
-    const min = Math.min(n, m);
-    let prefix = 0;
-    while (prefix < min && a[prefix] === b[prefix]) {
-      ops.push({ type: "eq", oldIdx: prefix, newIdx: prefix, text: a[prefix] });
-      prefix++;
-    }
-    let suffix = 0;
-    while (suffix < min - prefix && a[n - 1 - suffix] === b[m - 1 - suffix]) {
-      suffix++;
-    }
-    for (let i = prefix; i < n - suffix; i++) {
-      ops.push({ type: "del", oldIdx: i, newIdx: prefix, text: a[i] });
-    }
-    for (let j = prefix; j < m - suffix; j++) {
-      ops.push({ type: "add", oldIdx: n - suffix, newIdx: j, text: b[j] });
-    }
-    for (let k = 0; k < suffix; k++) {
-      ops.push({ type: "eq", oldIdx: n - suffix + k, newIdx: m - suffix + k, text: a[n - suffix + k] });
-    }
-    return ops;
+function computeOpsRange(
+  a: string[],
+  aStart: number,
+  aEnd: number,
+  b: string[],
+  bStart: number,
+  bEnd: number,
+  ops: RawOp[],
+): void {
+  // 1. Recorte rápido de prefijo y sufijo común
+  let p = 0;
+  const maxCommon = Math.min(aEnd - aStart, bEnd - bStart);
+  while (p < maxCommon && a[aStart + p] === b[bStart + p]) {
+    ops.push({ type: "eq", oldIdx: aStart + p, newIdx: bStart + p, text: a[aStart + p] });
+    p++;
   }
 
-  const dp = new Int32Array((n + 1) * (m + 1));
-  const w = m + 1;
-  for (let i = n - 1; i >= 0; i--) {
-    const row = i * w;
-    const nextRow = (i + 1) * w;
-    for (let j = m - 1; j >= 0; j--) {
-      dp[row + j] = a[i] === b[j]
-        ? dp[nextRow + j + 1] + 1
-        : Math.max(dp[nextRow + j], dp[row + j + 1]);
-    }
+  let s = 0;
+  const remA = aEnd - aStart - p;
+  const remB = bEnd - bStart - p;
+  const maxSuffix = Math.min(remA, remB);
+  while (s < maxSuffix && a[aEnd - 1 - s] === b[bEnd - 1 - s]) {
+    s++;
   }
 
-  const ops: RawOp[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      ops.push({ type: "eq", oldIdx: i, newIdx: j, text: a[i] });
+  const midAStart = aStart + p;
+  const midAEnd = aEnd - s;
+  const midBStart = bStart + p;
+  const midBEnd = bEnd - s;
+  const n = midAEnd - midAStart;
+  const m = midBEnd - midBStart;
+
+  if (n === 0) {
+    for (let j = midBStart; j < midBEnd; j++) {
+      ops.push({ type: "add", oldIdx: midAStart, newIdx: j, text: b[j] });
+    }
+  } else if (m === 0) {
+    for (let i = midAStart; i < midAEnd; i++) {
+      ops.push({ type: "del", oldIdx: i, newIdx: midBStart, text: a[i] });
+    }
+  } else if (n * m <= 1_200_000) {
+    // DP LCS exacto sobre el rango medio
+    const w = m + 1;
+    const dp = new Int32Array((n + 1) * w);
+    for (let i = n - 1; i >= 0; i--) {
+      const row = i * w;
+      const nextRow = (i + 1) * w;
+      const lineA = a[midAStart + i];
+      for (let j = m - 1; j >= 0; j--) {
+        dp[row + j] = lineA === b[midBStart + j]
+          ? dp[nextRow + j + 1] + 1
+          : Math.max(dp[nextRow + j], dp[row + j + 1]);
+      }
+    }
+
+    let i = 0;
+    let j = 0;
+    while (i < n && j < m) {
+      if (a[midAStart + i] === b[midBStart + j]) {
+        ops.push({ type: "eq", oldIdx: midAStart + i, newIdx: midBStart + j, text: a[midAStart + i] });
+        i++;
+        j++;
+      } else if (dp[(i + 1) * w + j] >= dp[i * w + (j + 1)]) {
+        ops.push({ type: "del", oldIdx: midAStart + i, newIdx: midBStart + j, text: a[midAStart + i] });
+        i++;
+      } else {
+        ops.push({ type: "add", oldIdx: midAStart + i, newIdx: midBStart + j, text: b[midBStart + j] });
+        j++;
+      }
+    }
+    while (i < n) {
+      ops.push({ type: "del", oldIdx: midAStart + i, newIdx: midBStart + j, text: a[midAStart + i] });
       i++;
+    }
+    while (j < m) {
+      ops.push({ type: "add", oldIdx: midAStart + i, newIdx: midBStart + j, text: b[midBStart + j] });
       j++;
-    } else if (dp[(i + 1) * w + j] >= dp[i * w + (j + 1)]) {
-      ops.push({ type: "del", oldIdx: i, newIdx: j, text: a[i] });
-      i++;
+    }
+  } else {
+    // Archivos muy grandes con múltiples cambios distantes: anclas únicas (Patience-style)
+    const anchors = findUniqueAnchors(a, midAStart, midAEnd, b, midBStart, midBEnd);
+    if (anchors.length > 0) {
+      let curA = midAStart;
+      let curB = midBStart;
+      for (const [ai, bi] of anchors) {
+        computeOpsRange(a, curA, ai, b, curB, bi, ops);
+        ops.push({ type: "eq", oldIdx: ai, newIdx: bi, text: a[ai] });
+        curA = ai + 1;
+        curB = bi + 1;
+      }
+      computeOpsRange(a, curA, midAEnd, b, curB, midBEnd, ops);
     } else {
-      ops.push({ type: "add", oldIdx: i, newIdx: j, text: b[j] });
-      j++;
+      for (let i = midAStart; i < midAEnd; i++) {
+        ops.push({ type: "del", oldIdx: i, newIdx: midBStart, text: a[i] });
+      }
+      for (let j = midBStart; j < midBEnd; j++) {
+        ops.push({ type: "add", oldIdx: midAEnd, newIdx: j, text: b[j] });
+      }
     }
   }
-  while (i < n) {
-    ops.push({ type: "del", oldIdx: i, newIdx: j, text: a[i] });
-    i++;
+
+  for (let k = 0; k < s; k++) {
+    ops.push({ type: "eq", oldIdx: midAEnd + k, newIdx: midBEnd + k, text: a[midAEnd + k] });
   }
-  while (j < m) {
-    ops.push({ type: "add", oldIdx: i, newIdx: j, text: b[j] });
-    j++;
+}
+
+/** Encuentra la subsecuencia creciente más larga de líneas que aparecen exactamente una vez en ambos rangos. */
+function findUniqueAnchors(
+  a: string[],
+  aStart: number,
+  aEnd: number,
+  b: string[],
+  bStart: number,
+  bEnd: number,
+): [number, number][] {
+  const countA = new Map<string, number>();
+  for (let i = aStart; i < aEnd; i++) {
+    const line = a[i];
+    countA.set(line, (countA.get(line) ?? 0) + 1);
   }
+  const posB = new Map<string, number>();
+  for (let j = bStart; j < bEnd; j++) {
+    const line = b[j];
+    if (countA.get(line) !== 1) continue;
+    posB.set(line, posB.has(line) ? -1 : j);
+  }
+
+  const pairs: [number, number][] = [];
+  for (let i = aStart; i < aEnd; i++) {
+    const bi = posB.get(a[i]);
+    if (bi !== undefined && bi >= 0) pairs.push([i, bi]);
+  }
+  if (pairs.length === 0) return [];
+
+  // LIS sobre bi en O(k log k)
+  const tails: number[] = [];
+  const prev = new Int32Array(pairs.length).fill(-1);
+  for (let k = 0; k < pairs.length; k++) {
+    const bi = pairs[k][1];
+    let lo = 0;
+    let hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (pairs[tails[mid]][1] < bi) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo > 0) prev[k] = tails[lo - 1];
+    tails[lo] = k;
+  }
+
+  const res: [number, number][] = [];
+  let idx = tails[tails.length - 1];
+  while (idx !== -1) {
+    res.push(pairs[idx]);
+    idx = prev[idx];
+  }
+  res.reverse();
+  return res;
+}
+
+function computeOps(a: string[], b: string[]): RawOp[] {
+  const ops: RawOp[] = [];
+  computeOpsRange(a, 0, a.length, b, 0, b.length, ops);
   return ops;
 }
 

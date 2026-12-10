@@ -1,18 +1,43 @@
+import { invoke } from "@tauri-apps/api/core";
 import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import type { UpdateState } from "../domain/types";
 
 const STARTUP_DELAY_MS = 3_500;
 const RECHECK_INTERVAL_MS = 4 * 60 * 60 * 1_000; // 4 horas
+const RELEASES_BASE_URL = "https://github.com/OgeidDev/LumenCode/releases";
+
+type UpdateMode = "auto" | "external";
+
+function releaseUrlForVersion(version: string): string {
+  const clean = version.trim().replace(/^v/i, "");
+  if (/^[0-9A-Za-z._-]+$/.test(clean)) {
+    return `${RELEASES_BASE_URL}/tag/v${clean}`;
+  }
+  return `${RELEASES_BASE_URL}/latest`;
+}
 
 class UpdaterClient {
   private pending: Update | null = null;
+  private externalVersion: string | null = null;
+  private mode: UpdateMode | null = null;
   private checking = false;
   private installing = false;
   private state: UpdateState = { phase: "idle", version: null, progress: 0 };
   private onState: ((s: UpdateState) => void) | null = null;
   private startupTimer: ReturnType<typeof setTimeout> | null = null;
   private intervalTimer: ReturnType<typeof setInterval> | null = null;
+
+  private async resolveMode(): Promise<UpdateMode> {
+    if (this.mode) return this.mode;
+    try {
+      const m = await invoke<string>("get_update_mode");
+      this.mode = m === "external" ? "external" : "auto";
+    } catch {
+      this.mode = "auto";
+    }
+    return this.mode;
+  }
 
   private emit(next: UpdateState) {
     if (
@@ -45,11 +70,22 @@ class UpdaterClient {
   }
 
   async checkAndDownload(): Promise<void> {
-    if (this.checking || this.installing || this.pending) return;
+    if (this.checking || this.installing || this.pending || this.externalVersion) return;
     this.checking = true;
     try {
+      const mode = await this.resolveMode();
       const update = await check();
       if (!update) return;
+
+      // En instalaciones nativas de Linux (pacman/apt/dnf, sin APPIMAGE),
+      // solo notificamos la nueva versión para evitar sobrescribir /usr/bin/lumen con un AppImage.
+      if (mode === "external") {
+        const version = update.version;
+        void update.close().catch(() => {});
+        this.externalVersion = version;
+        this.emit({ phase: "ready", version, progress: 100 });
+        return;
+      }
 
       this.pending = update;
       let totalBytes = 0;
@@ -93,9 +129,28 @@ class UpdaterClient {
 
   async installAndRestart(opts: {
     beforeInstall: () => Promise<boolean>;
+    confirmExternalUpdate: (version: string) => Promise<boolean>;
     onError: (message: string) => Promise<void>;
   }): Promise<void> {
-    if (!this.pending || this.installing || this.state.phase !== "ready") return;
+    if (this.installing || this.state.phase !== "ready") return;
+
+    // Instalación nativa de Linux: abrir el release o indicar actualización por gestor de paquetes
+    if (this.externalVersion) {
+      this.installing = true;
+      try {
+        const openRelease = await opts.confirmExternalUpdate(this.externalVersion);
+        if (openRelease) {
+          await invoke("open_external_url", { url: releaseUrlForVersion(this.externalVersion) });
+        }
+      } catch (err) {
+        await opts.onError(`No se pudo abrir la página del release.\n\n${String(err)}`);
+      } finally {
+        this.installing = false;
+      }
+      return;
+    }
+
+    if (!this.pending) return;
     this.installing = true;
     let ok = false;
     try {

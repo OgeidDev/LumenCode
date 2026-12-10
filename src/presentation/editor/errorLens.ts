@@ -12,6 +12,7 @@ import {
 } from "@codemirror/view";
 import type { SyntaxNodeRef, Tree } from "@lezer/common";
 import { lspClient, type LspDiagnostic } from "../../infraestructure/lspClient";
+import { isWebLangFile, validateWebFileAsync } from "../../infraestructure/webLangClient";
 import { languageFor } from "./languages";
 
 export type DiagnosticSeverity = "error" | "warning" | "info";
@@ -33,7 +34,9 @@ const SEVERITY_RANK: Record<DiagnosticSeverity, number> = {
   info: 1,
 };
 
-const SKIP_LEZER_FALLBACK_EXTS = new Set(["scss", "less", "vue", "svelte", "astro", "jsonc"]);
+const SKIP_LEZER_FALLBACK_EXTS = new Set([
+  "html", "htm", "css", "scss", "less", "vue", "svelte", "astro", "jsonc",
+]);
 
 class ErrorLensWidget extends WidgetType {
   constructor(
@@ -470,6 +473,21 @@ export function analyzeFileDiagnostics(filePath: string, content: string): Lumen
   }
 }
 
+/**
+ * Versión asíncrona que delega HTML/CSS/SCSS/LESS al Web Worker con los servicios
+ * oficiales de VS Code (sin bloquear el hilo UI) y usa el fallback local para el resto.
+ */
+export async function analyzeFileDiagnosticsAsync(
+  filePath: string,
+  content: string,
+): Promise<LumenDiagnostic[]> {
+  if (!content) return [];
+  if (isWebLangFile(filePath)) {
+    return validateWebFileAsync(filePath, content);
+  }
+  return analyzeFileDiagnostics(filePath, content);
+}
+
 function collectSyntaxDiagnostics(view: EditorView, filePath: string): LumenDiagnostic[] {
   const { skip, ext } = shouldSkipSyntaxFallback(filePath);
   if (skip) return [];
@@ -489,6 +507,8 @@ function createSyntaxFallbackPlugin(
   return ViewPlugin.fromClass(
     class {
       private timer: ReturnType<typeof setTimeout> | null = null;
+      private runGen = 0;
+      private destroyed = false;
 
       constructor(private view: EditorView) {
         this.schedule();
@@ -500,10 +520,24 @@ function createSyntaxFallbackPlugin(
 
       private schedule() {
         if (this.timer) clearTimeout(this.timer);
+        const gen = ++this.runGen;
         this.timer = setTimeout(() => {
           this.timer = null;
+          if (this.destroyed || gen !== this.runGen) return;
           const path = getPath();
           if (lspClient.hasActiveServerFor(path)) return;
+
+          if (isWebLangFile(path)) {
+            const text = this.view.state.doc.toString();
+            void validateWebFileAsync(path, text).then((diags) => {
+              if (this.destroyed || gen !== this.runGen) return;
+              if (getPath() !== path || lspClient.hasActiveServerFor(path)) return;
+              this.view.dispatch({ effects: setDiagnosticsEffect.of(diags) });
+              onDiagnostics?.(path, diags);
+            });
+            return;
+          }
+
           const diags = collectSyntaxDiagnostics(this.view, path);
           this.view.dispatch({ effects: setDiagnosticsEffect.of(diags) });
           onDiagnostics?.(path, diags);
@@ -511,6 +545,8 @@ function createSyntaxFallbackPlugin(
       }
 
       destroy() {
+        this.destroyed = true;
+        this.runGen++;
         if (this.timer) clearTimeout(this.timer);
       }
     },

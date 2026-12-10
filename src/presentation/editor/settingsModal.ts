@@ -860,7 +860,7 @@ export function mountSettingsModal(store: AppStore) {
                 "div",
                 { class: "credits-title-row" },
                 h("span", { class: "credits-name" }, "LumenCode"),
-                h("span", { class: "credits-pill" }, "v0.8.1"),
+                h("span", { class: "credits-pill" }, "v0.8.2"),
               ),
               h(
                 "div",
