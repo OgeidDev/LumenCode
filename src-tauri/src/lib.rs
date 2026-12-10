@@ -2,7 +2,7 @@ mod git;
 mod lsp;
 mod pty;
 
-use std::process::{Command, Stdio};
+use std::process::Command;
 use tauri::Manager;
 
 fn validate_external_url(url: &str) -> Result<&str, String> {
@@ -38,6 +38,7 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
+        use std::process::Stdio;
         Command::new("xdg-open")
             .arg(valid_url)
             .stdout(Stdio::null())
@@ -46,6 +47,19 @@ fn open_external_url(url: String) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Indica si la app debe usar auto-update integrado ("auto") o actualización externa
+/// gestionada por el gestor de paquetes del sistema ("external", ej. pacman/apt/dnf en Linux nativo).
+#[tauri::command]
+fn get_update_mode() -> &'static str {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("APPIMAGE").is_none() {
+            return "external";
+        }
+    }
+    "auto"
 }
 
 #[tauri::command]
@@ -204,6 +218,7 @@ pub fn run() {
             git::git_commit_files,
             git::git_add_gitignore,
             open_external_url,
+            get_update_mode,
             set_window_appearance
         ])
         .build(tauri::generate_context!())

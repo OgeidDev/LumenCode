@@ -105,6 +105,11 @@ const onInstallUpdate = () => {
       await Promise.allSettled([terminal.killAll(), lspClient.stopAll()]);
       return true;
     },
+    confirmExternalUpdate: (version) =>
+      dialogs.confirm(
+        `LumenCode v${version} está disponible.\n\nEstás usando una instalación nativa de Linux: actualiza desde tu gestor de paquetes (en Arch/CachyOS: sudo pacman -Syu) o descarga el paquete desde GitHub Releases.\n\n¿Abrir la página del release en GitHub?`,
+        "Abrir GitHub Releases",
+      ),
     onError: (msg) => dialogs.error(msg),
   });
 };

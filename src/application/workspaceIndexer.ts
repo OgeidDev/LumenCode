@@ -7,7 +7,7 @@ import {
   type PackageExport,
   type ProjectIndex,
 } from "../domain/symbolIndex";
-import { analyzeFileDiagnostics, type LumenDiagnostic } from "../presentation/editor/errorLens";
+import { analyzeFileDiagnosticsAsync, type LumenDiagnostic } from "../presentation/editor/errorLens";
 
 const IGNORED_DIRS = new Set([
   "node_modules", ".git", "target", "dist", "build", ".next", ".nuxt", ".svelte-kit",
@@ -21,6 +21,8 @@ const CODE_EXT = new Set([
   "java", "cs", "go", "php", "kt", "kts", "swift", "dart", "rb", "lua",
   "sql", "sh", "bash", "zsh", "ps1",
 ]);
+
+const WEB_DIAG_EXT = new Set(["html", "htm", "css", "scss", "less"]);
 
 const ASSET_IMPORT_EXT = new Set([
   "css", "scss", "less", "svg", "json",
@@ -86,7 +88,8 @@ export class WorkspaceIndexer {
           const symKey = resolveExistingKey(nextFiles, openPath);
           nextFiles.set(symKey, extractFileSymbols(symKey, content));
         }
-        const diags = analyzeFileDiagnostics(openPath, content);
+        const diags = await analyzeFileDiagnosticsAsync(openPath, content);
+        if (gen !== this.scanGen) return;
         if (diags.length > 0) openDiags.set(openPath, diags);
       }
     }
@@ -114,9 +117,10 @@ export class WorkspaceIndexer {
       if (gen !== this.scanGen) return;
       const chunk = candidates.slice(i, i + DIAG_CHUNK_SIZE);
       for (const candidate of chunk) {
+        if (gen !== this.scanGen) return;
         // Los buffers abiertos ya se analizaron con su contenido sin guardar.
         if (openPaths.some((p) => pathsEqual(p, candidate.path))) continue;
-        const found = analyzeFileDiagnostics(candidate.path, candidate.text);
+        const found = await analyzeFileDiagnosticsAsync(candidate.path, candidate.text);
         if (found.length > 0) diags.set(candidate.path, found);
       }
       if (i + DIAG_CHUNK_SIZE < candidates.length) await this.yieldToMain();
@@ -203,9 +207,11 @@ export class WorkspaceIndexer {
           codeFiles.push(entry.path);
         } else if (ASSET_IMPORT_EXT.has(ext)) {
           targetAssets.add(entry.path);
-          if (ext === "json" && lowerName !== "package-lock.json") {
+          if ((ext === "json" && lowerName !== "package-lock.json") || WEB_DIAG_EXT.has(ext)) {
             jsonFiles.push(entry.path);
           }
+        } else if (WEB_DIAG_EXT.has(ext)) {
+          jsonFiles.push(entry.path);
         }
       }
     }

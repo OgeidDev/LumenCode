@@ -573,6 +573,7 @@ export function createCodeMirrorEditor(cb: EditorCallbacks): EditorPort {
             if (!pane) return;
             animatePaneOutgoing(pane, pane.path);
             savePaneState(pane);
+            pane.diffViewer.destroy();
             pane.view.destroy();
             pane.host.remove();
             panes.delete(groupId);

@@ -69,3 +69,134 @@ jobs:
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
+
+      - name: Upload Linux .deb artifact for Arch packaging
+        if: matrix.platform == 'ubuntu-22.04'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lumencode-linux-deb
+          path: src-tauri/target/release/bundle/deb/*.deb
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-arch:
+    needs: publish-tauri
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Linux .deb artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: lumencode-linux-deb
+          path: arch-work
+
+      - name: Build native Arch .pkg.tar.zst and pacman repo database
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$ ]]; then
+            echo "Invalid version format: $VERSION" >&2
+            exit 1
+          fi
+          PKGVER="${VERSION//-/.}"
+
+          DEB_FILE="$(find arch-work -maxdepth 1 -type f -name '*.deb' | head -n 1)"
+          if [[ -z "$DEB_FILE" ]]; then
+            echo "No .deb artifact found" >&2
+            exit 1
+          fi
+          DEB_BASENAME="lumencode-bin-${PKGVER}.deb"
+          mv "$DEB_FILE" "arch-work/${DEB_BASENAME}"
+          DEB_SHA256="$(sha256sum "arch-work/${DEB_BASENAME}" | awk '{print $1}')"
+
+          cat > arch-work/PKGBUILD <<EOF
+          # Maintainer: OgeidDev <https://github.com/OgeidDev/LumenCode>
+          pkgname=lumencode-bin
+          pkgver=${PKGVER}
+          pkgrel=1
+          pkgdesc="Editor de código minimalista construido con Tauri, CodeMirror 6 y terminal PTY nativa"
+          arch=('x86_64')
+          url="https://github.com/OgeidDev/LumenCode"
+          license=('GPL-3.0-only')
+          depends=(
+            'webkit2gtk-4.1'
+            'gtk3'
+            'openssl'
+            'libayatana-appindicator'
+          )
+          provides=('lumencode')
+          conflicts=('lumencode')
+          options=('!strip' '!emptydirs')
+          source_x86_64=("${DEB_BASENAME}")
+          sha256sums_x86_64=('${DEB_SHA256}')
+
+          package() {
+            tar -xf "\${srcdir}/data.tar."* -C "\${pkgdir}/"
+            if [[ -f "\${pkgdir}/usr/bin/lumen" && ! -e "\${pkgdir}/usr/bin/lumencode" ]]; then
+              ln -s /usr/bin/lumen "\${pkgdir}/usr/bin/lumencode"
+            fi
+          }
+          EOF
+
+          mkdir -p arch-out
+          docker run --rm \
+            -v "${PWD}/arch-work:/work" \
+            -v "${PWD}/arch-out:/out" \
+            archlinux:base-devel \
+            bash -euo pipefail -c '
+              useradd -m builder
+              cp -r /work /home/builder/build
+              chown -R builder:builder /home/builder/build
+              su - builder -c "cd /home/builder/build && makepkg --nodeps --noconfirm"
+              cp /home/builder/build/*.pkg.tar.zst /out/
+              cd /out
+              repo-add lumencode.db.tar.gz *.pkg.tar.zst
+              rm -f lumencode.db lumencode.files
+              cp lumencode.db.tar.gz lumencode.db
+              cp lumencode.files.tar.gz lumencode.files
+              chmod -R a+rX /out
+            '
+
+          echo "VERSION=${VERSION}" >> "$GITHUB_ENV"
+
+      - name: Upload Arch .pkg.tar.zst to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="v${VERSION}"
+          PKG_FILE="$(find arch-out -maxdepth 1 -type f -name '*.pkg.tar.zst' | head -n 1)"
+          gh release upload "$TAG" "$PKG_FILE" --clobber
+
+      - name: Publish pacman repository to gh-pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO_DIR="$(mktemp -d)"
+          trap 'rm -rf "$REPO_DIR"' EXIT
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.extraheader="$AUTH_HEADER" clone "https://github.com/${GITHUB_REPOSITORY}.git" "$REPO_DIR"
+          cd "$REPO_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if git -c http.extraheader="$AUTH_HEADER" ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git checkout -B gh-pages origin/gh-pages
+          else
+            git checkout --orphan gh-pages
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          touch .nojekyll
+          rm -rf arch/x86_64
+          mkdir -p arch/x86_64
+          cp "${GITHUB_WORKSPACE}/arch-out/"* arch/x86_64/
+
+          git add .nojekyll arch/x86_64
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(arch): publish lumencode-bin v${VERSION}"
+            git -c http.extraheader="$AUTH_HEADER" push origin gh-pages
+          fi
