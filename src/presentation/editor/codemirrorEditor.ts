@@ -114,11 +114,15 @@ const smoothCaret = ViewPlugin.fromClass(
     class {
         private lastLeft: number | null = null;
         private lastTop: number | null = null;
+        private rafId = 0;
+        private destroyed = false;
 
         update(u: ViewUpdate) {
             if (!u.selectionSet && !u.docChanged && !u.focusChanged) return;
-
-            requestAnimationFrame(() => {
+            if (this.rafId) cancelAnimationFrame(this.rafId);
+            this.rafId = requestAnimationFrame(() => {
+                this.rafId = 0;
+                if (this.destroyed) return;
                 const cursor = u.view.dom.querySelector<HTMLElement>(".cm-cursor-primary");
 
                 if (!cursor) return;
@@ -137,8 +141,8 @@ const smoothCaret = ViewPlugin.fromClass(
                     if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
                         cursor.animate(
                             [
-                                { translate: `${dx}px ${dy}px`  },
-                                { translate: "0px 0px" }
+                                { translate: `${dx}px ${dy}px` },
+                                { translate: "0px 0px" },
                             ],
                             {
                                 duration: 95,
@@ -151,6 +155,14 @@ const smoothCaret = ViewPlugin.fromClass(
                 this.lastLeft = left;
                 this.lastTop = top;
             });
+        }
+
+        destroy() {
+            this.destroyed = true;
+            if (this.rafId) {
+                cancelAnimationFrame(this.rafId);
+                this.rafId = 0;
+            }
         }
     },
 );
@@ -165,8 +177,7 @@ const elasticOverscroll = ViewPlugin.fromClass(
         constructor(view: EditorView) {
             this.view = view;
             this.scroller = view.scrollDOM;
-            const target = view.contentDOM.parentElement ?? view.contentDOM;
-            this.disposeScroll = attachSmoothScroll(this.scroller, { elasticTarget: target });
+            this.disposeScroll = attachSmoothScroll(this.scroller, { elasticTarget: view.contentDOM });
             this.scroller.addEventListener("scroll", this.syncGutterClip, { passive: true });
             this.syncGutterClip();
         }
@@ -195,6 +206,10 @@ const elasticOverscroll = ViewPlugin.fromClass(
         destroy() {
             this.scroller.removeEventListener("scroll", this.syncGutterClip);
             this.view.contentDOM.style.clipPath = "";
+            this.scroller.querySelectorAll<HTMLElement>(".cm-selectionLayer, .cm-cursorLayer").forEach((layer) => {
+                layer.style.clipPath = "";
+            });
+            this.scroller.querySelector<HTMLElement>(".cm-gutters")?.classList.remove("is-scrolled-x");
             this.disposeScroll();
         }
     },
@@ -233,11 +248,13 @@ export function createCodeMirrorEditor(cb: EditorCallbacks): EditorPort {
     const wordWrapConf = new Compartment();
     const themeConf = new Compartment();
 
+    const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform);
+    const openFolderChord = isMac ? "⌘⇧O" : "Ctrl + Shift + O";
     let empty = EditorState.create({
         extensions: [
             themeConf.of(createLumenTheme(currentDark)),
             EditorView.editable.of(false),
-            placeholder("Abre un archivo desde el explorador ó Ctrl + O abre una carpeta"),
+            placeholder(`Abre un archivo desde el explorador o presiona ${openFolderChord} para abrir una carpeta`),
         ],
     });
 
@@ -446,6 +463,7 @@ export function createCodeMirrorEditor(cb: EditorCallbacks): EditorPort {
             pane.view.dom.hidden = true;
             pane.view.setState(empty);
             pane.diffViewer.show(diff);
+            if (shouldFocus) pane.diffViewer.focus();
             const diffEl = pane.host.querySelector(".diff-viewer") as HTMLElement | null;
             if (diffEl && prevPath !== path) animateEditorContentIn(diffEl);
             return;
@@ -838,7 +856,12 @@ export function createCodeMirrorEditor(cb: EditorCallbacks): EditorPort {
         },
         focus: () => {
             const target = panes.get(activeGroupId) ?? panes.values().next().value;
-            target?.view.focus();
+            if (!target) return;
+            if (target.path && diffs.has(target.path)) {
+                target.diffViewer.focus();
+            } else {
+                target.view.focus();
+            }
         },
         remeasure: () => {
             for (const pane of panes.values()) pane.view.requestMeasure();

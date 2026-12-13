@@ -37,18 +37,19 @@ export function createWorkbenchActions(
     h("span", { class: "titlebar-update-content" }, updateIcon, updateLabel),
   ) as HTMLButtonElement;
 
+  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform);
   const gitBadge = h("span", { class: "git-trigger-badge", hidden: true }, "0");
-  const gitBtn = iconButton(ICONS.git, "Source Control (Ctrl+Shift+G)", () =>
+  const gitBtn = iconButton(ICONS.git, `Source Control (${isMac ? "⌘⇧G" : "Ctrl+Shift+G"})`, () =>
     store.dispatch({ type: "git/toggle" }),
   );
   gitBtn.classList.add("git-trigger-btn");
   gitBtn.dataset.gitTrigger = "true";
   gitBtn.append(gitBadge);
 
-  const panelBtn = iconButton(ICONS.panel, "Mostrar/ocultar panel (Ctrl+`)", () =>
+  const panelBtn = iconButton(ICONS.panel, `Mostrar/ocultar panel (${isMac ? "⌘`" : "Ctrl+`"})`, () =>
     store.dispatch({ type: "panel/toggle" }),
   );
-  const gearBtn = iconButton(ICONS.gear, "Preferencias (Ctrl + ,)", () =>
+  const gearBtn = iconButton(ICONS.gear, `Preferencias (${isMac ? "⌘," : "Ctrl + ,"})`, () =>
     store.dispatch({ type: "settings/open", open: true }),
   );
 

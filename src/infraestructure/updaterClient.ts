@@ -170,10 +170,16 @@ class UpdaterClient {
     try {
       await target.install();
       await relaunch();
+      // Si relaunch() resolviera sin cerrar el proceso, restauramos el estado limpio
+      this.pending = null;
+      this.emit({ phase: "idle", version: null, progress: 0 });
     } catch (err) {
-      this.installing = false;
-      this.emit({ phase: "ready", version: target.version, progress: 100 });
+      this.pending = null;
+      void target.close().catch(() => {});
+      this.emit({ phase: "idle", version: null, progress: 0 });
       await opts.onError(`No se pudo instalar la actualización.\n\n${String(err)}`);
+    } finally {
+      this.installing = false;
     }
   }
 }

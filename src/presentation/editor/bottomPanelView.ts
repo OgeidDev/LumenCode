@@ -118,6 +118,7 @@ interface TermTab {
     disposed: boolean;
     lastCols: number;
     lastRows: number;
+    lineHintBuf: string;
     unsubData: (() => void) | null;
     unsubExit: (() => void) | null;
 }
@@ -144,7 +145,6 @@ function createTerminalManager(
     let activeKey: number | null = null;
     let fitRaf: number | null = null;
     let activityTimer: ReturnType<typeof setTimeout> | null = null;
-    let lineHintBuf = "";
 
     const scheduleActivity = (cmdHint: string) => {
         if (!onCommandActivity) return;
@@ -358,6 +358,7 @@ function createTerminalManager(
             disposed: false,
             lastCols: 0,
             lastRows: 0,
+            lineHintBuf: "",
             unsubData: null,
             unsubExit: null,
         };
@@ -380,14 +381,18 @@ function createTerminalManager(
                 return false;
             }
 
-            // Pegar: Ctrl+Shift+V o Ctrl+V / Cmd+V (usa xterm.paste para soportar bracketed paste)
-            if ((e.ctrlKey && e.shiftKey && !e.altKey && k === "v") || (mod && !e.shiftKey && !e.altKey && k === "v")) {
+            // Pegar: en macOS (Cmd+V) o Ctrl+V estándar dejamos pasar el evento nativo `paste` de xterm
+            // (que funciona de forma fiable en WebKitGTK y WKWebView); en Ctrl+Shift+V leemos clipboard API.
+            if (e.ctrlKey && e.shiftKey && !e.altKey && k === "v") {
                 e.preventDefault();
                 void navigator.clipboard?.readText()
                     .then((text) => {
                         if (text && !tab.disposed) xterm.paste(text);
                     })
                     .catch(() => {});
+                return false;
+            }
+            if (mod && !e.shiftKey && !e.altKey && k === "v") {
                 return false;
             }
 
@@ -417,13 +422,15 @@ function createTerminalManager(
             if (tab.ptyId === null) return;
 
             if (data.includes("\r")) {
-                const hint = lineHintBuf.trim();
-                lineHintBuf = "";
+                const hint = tab.lineHintBuf.trim();
+                tab.lineHintBuf = "";
                 scheduleActivity(hint);
+            } else if (data === "\x03" || data === "\x15" || data === "\x04") {
+                tab.lineHintBuf = "";
             } else if (data === "\x7f") {
-                lineHintBuf = lineHintBuf.slice(0, -1);
+                tab.lineHintBuf = tab.lineHintBuf.slice(0, -1);
             } else if (data.length === 1 && data >= " ") {
-                if (lineHintBuf.length < 120) lineHintBuf += data;
+                if (tab.lineHintBuf.length < 120) tab.lineHintBuf += data;
             }
 
             void termPort.write(tab.ptyId, data).catch(() => {});
@@ -460,7 +467,7 @@ function createTerminalManager(
                 { label: "Seleccionar todo", run: () => xterm.selectAll() },
                 "separator",
                 { label: "Limpiar terminal", run: () => xterm.clear() },
-                { label: "Nueva terminal", shortcut: "Ctrl+Shift+`", run: () => createTab(true) },
+                { label: "Nueva terminal", shortcut: IS_MAC ? "⌘⇧`" : "Ctrl+Shift+`", run: () => createTab(true) },
                 { label: "Reiniciar terminal", run: () => void restartTab(tab) },
                 { label: "Cerrar terminal", run: () => void closeTab(tab.key) },
             ]);
@@ -481,7 +488,7 @@ function createTerminalManager(
         "button",
         {
             class: "terminal-action-btn",
-            title: "Nueva terminal (Ctrl+Shift+`)",
+            title: `Nueva terminal (${IS_MAC ? "⌘⇧`" : "Ctrl+Shift+`"})`,
             "aria-label": "Nueva terminal",
             onclick: () => createTab(true),
         },
@@ -689,7 +696,8 @@ export function mountBottomPanel(
                         if (s.panelView === "terminal") termView.ensureOpen(false);
                     },
                     () => {
-                        if (s.panelView === "terminal") termView.focus();
+                        const cur = store.getState();
+                        if (cur.panelVisible && cur.panelView === "terminal") termView.focus();
                     },
                 );
             } else {

@@ -102,7 +102,40 @@ fn spawn_candidate(app: &AppHandle, program: &str, args: &[String], cwd: &str) -
         }
     }
 
-    // 3. PATH global del sistema
+    // 3. Rutas estándar de herramientas del usuario (útiles al abrir LumenCode desde lanzadores GUI)
+    #[cfg(not(target_os = "windows"))]
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        for rel in [
+            ".cargo/bin",
+            ".local/bin",
+            "go/bin",
+            ".bun/bin",
+            ".volta/bin",
+            ".npm-global/bin",
+            ".local/share/pnpm",
+        ] {
+            push_bin_candidates(&mut cmd_names, &home.join(rel), program);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        push_bin_candidates(&mut cmd_names, std::path::Path::new("/opt/homebrew/bin"), program);
+        push_bin_candidates(&mut cmd_names, std::path::Path::new("/usr/local/bin"), program);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA").map(std::path::PathBuf::from) {
+            push_bin_candidates(&mut cmd_names, &appdata.join("npm"), program);
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from) {
+            push_bin_candidates(&mut cmd_names, &profile.join(".cargo").join("bin"), program);
+            push_bin_candidates(&mut cmd_names, &profile.join("go").join("bin"), program);
+            push_bin_candidates(&mut cmd_names, &profile.join(".bun").join("bin"), program);
+            push_bin_candidates(&mut cmd_names, &profile.join(".volta").join("bin"), program);
+        }
+    }
+
+    // 4. PATH global del sistema
     cmd_names.push(program.to_string());
     #[cfg(target_os = "windows")]
     if !program.contains('.') {
@@ -251,6 +284,45 @@ fn read_lsp_frames<R: Read>(
     }
 }
 
+const ALLOWED_LSP_PROGRAMS: &[&str] = &[
+    "typescript-language-server",
+    "vtsls",
+    "vue-language-server",
+    "svelteserver",
+    "astro-ls",
+    "vscode-html-language-server",
+    "vscode-css-language-server",
+    "vscode-json-language-server",
+    "docker-langserver",
+    "dart",
+    "kotlin-language-server",
+    "jdtls",
+    "sourcekit-lsp",
+    "rust-analyzer",
+    "basedpyright-langserver",
+    "pyright-langserver",
+    "pylsp",
+    "gopls",
+    "csharp-ls",
+    "omnisharp",
+    "intelephense",
+    "phpactor",
+    "ruby-lsp",
+    "solargraph",
+    "lua-language-server",
+    "clangd",
+    "sqls",
+    "yaml-language-server",
+    "taplo",
+    "lemminx",
+    "marksman",
+    "bash-language-server",
+];
+
+fn is_allowed_lsp_program(program: &str) -> bool {
+    ALLOWED_LSP_PROGRAMS.contains(&program)
+}
+
 #[tauri::command]
 pub async fn lsp_start(
     app: AppHandle,
@@ -269,6 +341,9 @@ pub async fn lsp_start(
         }
 
         for (program, args) in candidates {
+            if !is_allowed_lsp_program(&program) {
+                continue;
+            }
             if let Ok(mut child) = spawn_candidate(&app, &program, &args, &cwd) {
                 let Some(stdin) = child.stdin.take() else {
                     let _ = child.kill();

@@ -64,7 +64,6 @@ export class WorkspaceIndexer {
     const nextPackages: { name: string; ecosystem: "npm" | "cargo" | "pip" }[] = [];
     const discoveredPkgExports: PackageExport[] = [];
     const diagCandidates: { path: string; text: string }[] = [];
-    const openDiags = new Map<string, LumenDiagnostic[]>();
 
     await Promise.all([
       this.scanPackages(rootPath, gen, nextPackages, discoveredPkgExports),
@@ -88,9 +87,6 @@ export class WorkspaceIndexer {
           const symKey = resolveExistingKey(nextFiles, openPath);
           nextFiles.set(symKey, extractFileSymbols(symKey, content));
         }
-        const diags = await analyzeFileDiagnosticsAsync(openPath, content);
-        if (gen !== this.scanGen) return;
-        if (diags.length > 0) openDiags.set(openPath, diags);
       }
     }
 
@@ -102,31 +98,43 @@ export class WorkspaceIndexer {
     this.index.packageSymbols = buildPackageSymbols(nextPackages, discoveredPkgExports);
     this.lastScanAt = Date.now();
     // Los diagnósticos se procesan por lotes en tiempo de inactividad para no bloquear la UI.
-    void this.publishDiagnostics(gen, diagCandidates, openBuffers, openDiags).catch(() => {});
+    void this.publishDiagnostics(gen, diagCandidates, getOpenBuffers).catch(() => {});
   }
 
   private async publishDiagnostics(
     gen: number,
     candidates: { path: string; text: string }[],
-    openBuffers: Map<string, string>,
-    openDiags: Map<string, LumenDiagnostic[]>,
+    getOpenBuffers?: () => Map<string, string>,
   ): Promise<void> {
     const diags = new Map<string, LumenDiagnostic[]>();
-    const openPaths = [...openBuffers.keys()];
+    const initialOpenPaths = [...(getOpenBuffers?.().keys() ?? [])];
     for (let i = 0; i < candidates.length; i += DIAG_CHUNK_SIZE) {
       if (gen !== this.scanGen) return;
       const chunk = candidates.slice(i, i + DIAG_CHUNK_SIZE);
       for (const candidate of chunk) {
         if (gen !== this.scanGen) return;
-        // Los buffers abiertos ya se analizaron con su contenido sin guardar.
-        if (openPaths.some((p) => pathsEqual(p, candidate.path))) continue;
+        if (initialOpenPaths.some((p) => pathsEqual(p, candidate.path))) continue;
         const found = await analyzeFileDiagnosticsAsync(candidate.path, candidate.text);
         if (found.length > 0) diags.set(candidate.path, found);
       }
       if (i + DIAG_CHUNK_SIZE < candidates.length) await this.yieldToMain();
     }
     if (gen !== this.scanGen) return;
-    for (const [path, found] of openDiags) diags.set(path, found);
+
+    // Re-leer los buffers abiertos al final del escaneo para no publicar diagnósticos obsoletos
+    // de archivos que el usuario editó o cerró mientras corría el escaneo en segundo plano.
+    const liveOpen = getOpenBuffers?.() ?? new Map<string, string>();
+    for (const [openPath, content] of liveOpen) {
+      if (gen !== this.scanGen) return;
+      for (const k of [...diags.keys()]) {
+        if (pathsEqual(k, openPath)) diags.delete(k);
+      }
+      const found = await analyzeFileDiagnosticsAsync(openPath, content);
+      if (gen !== this.scanGen) return;
+      if (found.length > 0) diags.set(openPath, found);
+    }
+
+    if (gen !== this.scanGen) return;
     this.diagListener?.(diags);
   }
 
@@ -163,16 +171,30 @@ export class WorkspaceIndexer {
   updateFile(filePath: string, content: string): void {
     const ext = fileExtensionOf(filePath);
     if (ASSET_IMPORT_EXT.has(ext)) {
+      for (const existing of this.assetFiles) {
+        if (pathsEqual(existing, filePath)) return;
+      }
       this.assetFiles.add(filePath);
       return;
     }
     if (!CODE_EXT.has(ext)) return;
-    this.index.files.set(filePath, extractFileSymbols(filePath, content));
+    let key = filePath;
+    for (const k of this.index.files.keys()) {
+      if (pathsEqual(k, filePath)) {
+        key = k;
+        break;
+      }
+    }
+    this.index.files.set(key, extractFileSymbols(key, content));
   }
 
   removeFile(filePath: string): void {
-    this.index.files.delete(filePath);
-    this.assetFiles.delete(filePath);
+    for (const k of [...this.index.files.keys()]) {
+      if (pathsEqual(k, filePath)) this.index.files.delete(k);
+    }
+    for (const a of [...this.assetFiles]) {
+      if (pathsEqual(a, filePath)) this.assetFiles.delete(a);
+    }
   }
 
   private async walkDir(
@@ -225,9 +247,6 @@ export class WorkspaceIndexer {
             const text = await this.fs.readText(filePath);
             if (gen !== this.scanGen) return;
             targetFiles.set(filePath, extractFileSymbols(filePath, text));
-            if (targetDiags && targetDiags.length < MAX_WORKSPACE_DIAG_FILES) {
-              targetDiags.push({ path: filePath, text });
-            }
           } catch {
             // ignora archivos que no se puedan leer
           }
@@ -321,8 +340,8 @@ export class WorkspaceIndexer {
         const reqs = await this.fs.readText(joinPath(base, "requirements.txt"));
         for (const line of reqs.split(/\r?\n/)) {
           const trimmed = line.trim();
-          if (!trimmed || trimmed.startsWith("#")) continue;
-          const m = /^([A-Za-z0-9_.-]+)/.exec(trimmed);
+          if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("-")) continue;
+          const m = /^([A-Za-z0-9][A-Za-z0-9_.-]*)/.exec(trimmed);
           if (m) addPkg(m[1], "pip");
         }
       } catch {}

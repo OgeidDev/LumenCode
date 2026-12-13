@@ -110,7 +110,7 @@ function getHtmlService() {
 export function webLangKindForPath(filePath: string): WebLangKind | null {
   const fileName = filePath.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   const dot = fileName.lastIndexOf(".");
-  if (dot < 0) return null;
+  if (dot <= 0) return null;
   const ext = fileName.slice(dot + 1);
   return WEB_LANG_EXTS[ext] ?? null;
 }
@@ -148,7 +148,7 @@ function validateStylesheet(
       line: pos.line + 1,
       column: pos.character + 1,
       severity: mapLspSeverity(d.severity),
-      message: `[${kind.toUpperCase()}] ${d.message}`,
+      message: d.message,
     });
   }
   return out;
@@ -211,7 +211,7 @@ function validateHtmlDocument(uri: string, content: string): WebLangDiagnostic[]
         line: pos.line + 1,
         column: pos.character + 1,
         severity: "error",
-        message: `[HTML] Etiqueta <${node.tag}> sin cerrar (se esperaba </${node.tag}>)`,
+        message: `Etiqueta <${node.tag}> sin cerrar (se esperaba </${node.tag}>)`,
       });
     }
 
@@ -252,7 +252,7 @@ function validateHtmlDocument(uri: string, content: string): WebLangDiagnostic[]
           line: pos.line + 1,
           column: pos.character + 1,
           severity: "warning",
-          message: `[HTML] Atributo duplicado '${attr}' en <${currentTagName || "elemento"}>`,
+          message: `Atributo duplicado '${attr}' en <${currentTagName || "elemento"}>`,
         });
       } else {
         currentTagAttrs.add(attr);
@@ -286,7 +286,7 @@ function validateHtmlDocument(uri: string, content: string): WebLangDiagnostic[]
             line: pos.line + 1,
             column: pos.character + 1,
             severity: "error",
-            message: `[HTML] Etiqueta de cierre </${closeName}> sin apertura correspondiente`,
+            message: `Etiqueta de cierre </${closeName}> sin apertura correspondiente`,
           });
         }
       } else {

@@ -1,6 +1,6 @@
 # Maintainer: OgeidDev <https://github.com/OgeidDev/LumenCode>
 pkgname=lumencode-bin
-pkgver=0.8.0
+pkgver=0.8.2
 pkgrel=1
 pkgdesc="Editor de código minimalista construido con Tauri, CodeMirror 6 y terminal PTY nativa"
 arch=('x86_64')

@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { fileNameOf, normalizePath, parentDirOf, pathsEqual } from "../domain/path";
 import { lspSpecFor, type LspServerSpec } from "../presentation/editor/languages";
+import { isWebLangFile } from "./webLangClient";
 
 export interface LspTextEdit {
   range: { start: { line: number; character: number }; end: { line: number; character: number } };
@@ -50,6 +51,14 @@ interface RawLspLocationLink {
 }
 
 type DiagnosticsListener = (path: string, diagnostics: LspDiagnostic[]) => void;
+type StatusListener = () => void;
+
+export interface LspPathStatus {
+  state: "active" | "starting" | "builtin" | "missing" | "idle" | "none";
+  label: string;
+  serverKey?: string;
+  installHint?: string;
+}
 
 interface PendingRequest {
   resolve: (value: unknown) => void;
@@ -71,6 +80,7 @@ interface OpenDoc {
   serverKey: string;
   languageId: string;
   version: number;
+  lastSentText: string;
   changeTimer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -104,6 +114,10 @@ export function uriToPath(uri: string): string {
   } catch {
     // Mantiene la cadena original si contiene secuencias % malformadas
   }
+  // RFC 8089: file://localhost/path -> /path
+  if (/^localhost\//i.test(raw)) {
+    raw = raw.slice("localhost".length);
+  }
   if (/^\/[A-Za-z]:/.test(raw)) return normalizePath(raw.slice(1));
   // UNC: file://server/share/a.ts -> \\server\share\a.ts
   if (!raw.startsWith("/")) {
@@ -119,14 +133,63 @@ class LspClientManager {
   private openTabMeta = new Map<string, { text: string; rootPath: string | null }>();
   private docSeq = new Map<string, number>();
   private diagListeners = new Set<DiagnosticsListener>();
+  private statusListeners = new Set<StatusListener>();
   private nextId = 1;
   private listenersReady: Promise<void> | null = null;
   private generation = 0;
   private stopBarrier: Promise<void> = Promise.resolve();
 
+  private emitStatus() {
+    for (const cb of this.statusListeners) cb();
+  }
+
   onDiagnostics(cb: DiagnosticsListener): () => void {
     this.diagListeners.add(cb);
     return () => this.diagListeners.delete(cb);
+  }
+
+  onStatusChange(cb: StatusListener): () => void {
+    this.statusListeners.add(cb);
+    return () => this.statusListeners.delete(cb);
+  }
+
+  getStatusForPath(path: string | null): LspPathStatus {
+    if (!path) return { state: "none", label: "" };
+    const spec = lspSpecFor(path);
+    if (spec) {
+      const session = this.sessions.get(spec.serverKey);
+      if (session?.initialized) {
+        return { state: "active", label: spec.label, serverKey: spec.serverKey, installHint: spec.installHint };
+      }
+      if (session) {
+        return { state: "starting", label: spec.label, serverKey: spec.serverKey, installHint: spec.installHint };
+      }
+    }
+    if (isWebLangFile(path)) {
+      return { state: "builtin", label: "VS Code HTML/CSS" };
+    }
+    const lower = path.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+    if (lower.endsWith(".json") && lower !== "package-lock.json" && !lower.startsWith("tsconfig") && !lower.startsWith("jsconfig")) {
+      return { state: "builtin", label: "JSON" };
+    }
+    if (!spec) return { state: "none", label: "" };
+    if (this.unavailable.has(spec.serverKey)) {
+      return { state: "missing", label: spec.label, serverKey: spec.serverKey, installHint: spec.installHint };
+    }
+    return { state: "idle", label: spec.label, serverKey: spec.serverKey, installHint: spec.installHint };
+  }
+
+  async retryServerForPath(path: string): Promise<boolean> {
+    const spec = lspSpecFor(path);
+    if (!spec) return false;
+    this.unavailable.delete(spec.serverKey);
+    this.emitStatus();
+    const meta = this.openTabMeta.get(path);
+    if (meta) {
+      await this.openDocument(path, meta.text, meta.rootPath);
+      return this.hasActiveServerFor(path);
+    }
+    return false;
   }
 
   hasActiveServerFor(path: string): boolean {
@@ -140,9 +203,15 @@ class LspClientManager {
     for (const path of this.openDocs.keys()) {
       if (pathsEqual(path, targetPath)) return path;
     }
-    const targetLower = uri.toLowerCase();
-    for (const [path, doc] of this.openDocs.entries()) {
-      if (doc.uri.toLowerCase() === targetLower) return path;
+    // Solo fallback insensible a mayúsculas en rutas Windows/UNC (excluyendo RFC 8089 file://localhost/ en POSIX)
+    const isWindowsUri =
+      /^file:\/\/\/[A-Za-z]:/i.test(uri) ||
+      (/^file:\/\/[^/]/i.test(uri) && !/^file:\/\/localhost\//i.test(uri));
+    if (isWindowsUri) {
+      const targetLower = uri.toLowerCase();
+      for (const [path, doc] of this.openDocs.entries()) {
+        if (doc.uri.toLowerCase() === targetLower) return path;
+      }
     }
     return null;
   }
@@ -207,7 +276,12 @@ class LspClientManager {
       listen<{ server_key: string }>("lsp:closed", (ev) => {
         this.cleanupSession(ev.payload.server_key);
       }),
-    ]).then(() => undefined);
+    ])
+      .then(() => undefined)
+      .catch((err) => {
+        this.listenersReady = null;
+        throw err;
+      });
     return this.listenersReady;
   }
 
@@ -222,12 +296,18 @@ class LspClientManager {
       session.pending.clear();
       this.sessions.delete(serverKey);
     }
+    const clearedPaths: string[] = [];
     for (const [docPath, doc] of [...this.openDocs.entries()]) {
       if (doc.serverKey === serverKey) {
         if (doc.changeTimer) clearTimeout(doc.changeTimer);
         this.openDocs.delete(docPath);
+        clearedPaths.push(docPath);
       }
     }
+    for (const docPath of clearedPaths) {
+      for (const cb of this.diagListeners) cb(docPath, []);
+    }
+    this.emitStatus();
   }
 
   private async getOrStartSession(spec: LspServerSpec, rootPath: string): Promise<LspSession | null> {
@@ -266,7 +346,10 @@ class LspClientManager {
           cwd: rootPath,
         });
         if (gen !== this.generation || this.sessions.get(spec.serverKey) !== session) {
-          if (started) void invoke("lsp_stop", { serverKey: spec.serverKey }).catch(() => {});
+          // Solo detenemos si no hay otra sesión nueva ya registrada para este serverKey
+          if (started && !this.sessions.has(spec.serverKey)) {
+            void invoke("lsp_stop", { serverKey: spec.serverKey }).catch(() => {});
+          }
           return false;
         }
         if (!started) {
@@ -274,6 +357,7 @@ class LspClientManager {
           if (this.sessions.get(spec.serverKey) === session) {
             this.sessions.delete(spec.serverKey);
           }
+          this.emitStatus();
           return false;
         }
 
@@ -320,12 +404,26 @@ class LspClientManager {
         }, INITIALIZE_TIMEOUT_MS);
 
         if (gen !== this.generation || this.sessions.get(spec.serverKey) !== session) {
-          void invoke("lsp_stop", { serverKey: spec.serverKey }).catch(() => {});
+          if (!this.sessions.has(spec.serverKey)) {
+            void invoke("lsp_stop", { serverKey: spec.serverKey }).catch(() => {});
+          }
           return false;
         }
 
         this.sendNotification(session, "initialized", {});
+        if (spec.serverKey === "typescript") {
+          // Habilita validación semántica en archivos .js sueltos (variables no definidas, const reasignado, etc.)
+          // sin afectar proyectos que ya tengan su propio tsconfig.json / jsconfig.json.
+          this.sendNotification(session, "workspace/didChangeConfiguration", {
+            settings: {
+              implicitProjectConfiguration: {
+                checkJs: true,
+              },
+            },
+          });
+        }
         session.initialized = true;
+        this.emitStatus();
         // Re-registra pestañas que seguían abiertas si el servidor se reinició tras inactividad o caída
         for (const [tabPath, meta] of this.openTabMeta.entries()) {
           if (this.openDocs.has(tabPath)) continue;
@@ -337,6 +435,7 @@ class LspClientManager {
             serverKey: tabSpec.serverKey,
             languageId: tabSpec.languageId,
             version: 1,
+            lastSentText: meta.text,
             changeTimer: null,
           };
           this.openDocs.set(tabPath, reopenedDoc);
@@ -360,6 +459,7 @@ class LspClientManager {
     })();
 
     this.sessions.set(spec.serverKey, session);
+    this.emitStatus();
     const ok = await session.ready;
     if (gen !== this.generation || this.sessions.get(spec.serverKey) !== session) return null;
     return ok ? session : null;
@@ -414,10 +514,9 @@ class LspClientManager {
 
     const prevDoc = this.openDocs.get(path);
     if (prevDoc && prevDoc.serverKey === spec.serverKey) {
-      // Ya fue abierto durante `initialized` (reapertura automática de `openTabMeta`);
-      // solo sincronizamos con `didChange` si el texto cambió mientras arrancaba el servidor.
+      // Ya fue abierto: sincronizamos con `didChange` si el texto actual difiere del último texto enviado.
       const latestText = this.openTabMeta.get(path)?.text ?? text;
-      if (latestText !== text) {
+      if (latestText !== prevDoc.lastSentText) {
         this.changeDocument(path, latestText);
       }
       return;
@@ -430,6 +529,7 @@ class LspClientManager {
       serverKey: spec.serverKey,
       languageId: spec.languageId,
       version: 1,
+      lastSentText: latestText,
       changeTimer: null,
     };
     this.openDocs.set(path, doc);
@@ -453,6 +553,7 @@ class LspClientManager {
     const meta = this.openTabMeta.get(path);
     if (!session || !session.initialized || !meta) return;
     doc.version += 1;
+    doc.lastSentText = meta.text;
     this.sendNotification(session, "textDocument/didChange", {
       textDocument: { uri: doc.uri, version: doc.version },
       contentChanges: [{ text: meta.text }],
@@ -478,7 +579,10 @@ class LspClientManager {
     if (meta) meta.text = text;
     const doc = this.openDocs.get(path);
     if (!doc) {
-      if (meta) void this.openDocument(path, text, meta.rootPath);
+      const spec = lspSpecFor(path);
+      if (meta && spec && !this.unavailable.has(spec.serverKey) && !this.sessions.has(spec.serverKey)) {
+        void this.openDocument(path, text, meta.rootPath);
+      }
       return;
     }
     const session = this.sessions.get(doc.serverKey);
@@ -491,6 +595,7 @@ class LspClientManager {
       const liveSession = this.sessions.get(doc.serverKey);
       if (!liveSession || !liveSession.initialized) return;
       doc.version += 1;
+      doc.lastSentText = text;
       this.sendNotification(liveSession, "textDocument/didChange", {
         textDocument: { uri: doc.uri, version: doc.version },
         contentChanges: [{ text }],
@@ -631,15 +736,20 @@ class LspClientManager {
 
   async stopAll(): Promise<void> {
     this.generation += 1;
+    const prevOpenPaths = [...this.openDocs.keys()];
     for (const doc of this.openDocs.values()) {
       if (doc.changeTimer) clearTimeout(doc.changeTimer);
     }
     this.openDocs.clear();
     this.openTabMeta.clear();
     this.unavailable.clear();
+    for (const docPath of prevOpenPaths) {
+      for (const cb of this.diagListeners) cb(docPath, []);
+    }
     for (const key of [...this.sessions.keys()]) {
       this.cleanupSession(key);
     }
+    this.emitStatus();
     const op = this.stopBarrier.then(() => invoke("lsp_stop_all").catch(() => undefined)).then(() => undefined);
     this.stopBarrier = op;
     await op;
