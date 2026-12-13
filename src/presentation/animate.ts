@@ -583,7 +583,25 @@ export function animateEditorContentOut(el: HTMLElement): void {
     wrapper.style.opacity = String(Math.max(0, startOpacity));
   }
   const ghost = el.cloneNode(true) as HTMLElement;
-  ghost.classList.remove("pretty-sync-opening", "pretty-sync-closing");
+  ghost.classList.remove("pretty-sync-opening", "pretty-sync-closing", "cm-focused");
+  // Quita resaltados transitorios teñidos con el acento del tema (selección, cursor, línea activa,
+  // brackets y coincidencias de búsqueda) para que el ghost no produzca un destello de color al desvanecerse.
+  ghost
+    .querySelectorAll(".cm-selectionLayer, .cm-cursorLayer, .cm-dropCursor, .cm-tooltip, .cm-panels")
+    .forEach((n) => n.remove());
+  ghost.querySelectorAll(".cm-focused").forEach((n) => n.classList.remove("cm-focused"));
+  ghost
+    .querySelectorAll(".cm-activeLine, .cm-activeLineGutter, .cm-matchingBracket, .cm-nonmatchingBracket, .cm-selectionMatch, .cm-searchMatch")
+    .forEach((n) =>
+      n.classList.remove(
+        "cm-activeLine",
+        "cm-activeLineGutter",
+        "cm-matchingBracket",
+        "cm-nonmatchingBracket",
+        "cm-selectionMatch",
+        "cm-searchMatch",
+      ),
+    );
   ghost.style.width = "100%";
   ghost.style.height = "100%";
   ghost.style.opacity = "";

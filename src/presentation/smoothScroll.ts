@@ -127,11 +127,12 @@ export function attachSmoothScroll(scroller: HTMLElement, opts: SmoothScrollOpti
     if (e.deltaMode !== 0) return true;
     if (e.timeStamp - lastTrackpadAt < 240) return false;
 
-    const isFractional =
-      Math.abs(e.deltaY - Math.round(e.deltaY)) > 0.001 ||
-      Math.abs(e.deltaX - Math.round(e.deltaX)) > 0.001;
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const isFractionalY = Math.abs(e.deltaY * dpr - Math.round(e.deltaY * dpr)) > 0.05;
+    const isFractionalX = Math.abs(e.deltaX * dpr - Math.round(e.deltaX * dpr)) > 0.05;
+    const isDiscreteStep = Math.max(absX, absY) >= 48 && dt >= 25;
     const isMicroBurst = Math.max(absX, absY) < 18 && dt < 40;
-    if (isFractional || isMicroBurst) {
+    if (!isDiscreteStep && (isFractionalY || isFractionalX || isMicroBurst)) {
       lastTrackpadAt = e.timeStamp;
       return false;
     }
@@ -160,26 +161,29 @@ export function attachSmoothScroll(scroller: HTMLElement, opts: SmoothScrollOpti
       const atBottom = scrollTop >= maxTop - 1 && dy > 0;
       const atLeft = scrollLeft <= 0 && dx < 0;
       const atRight = scrollLeft >= maxLeft - 1 && dx > 0;
-      let hooked = false;
+      let consumedY = false;
+      let consumedX = false;
 
-      if (atTop || atBottom || Math.abs(oy) > 0.5) {
+      if (atTop || atBottom || (Math.abs(oy) > 0.5 && dy !== 0)) {
         const resistance = 1 / (1 + Math.abs(oy) / 85);
         oy = Math.max(-90, Math.min(90, oy - dy * 0.35 * resistance));
-        hooked = true;
+        if (Math.abs(oy) < 0.5) oy = 0;
+        consumedY = true;
       }
-      if (atLeft || atRight || Math.abs(ox) > 0.5) {
+      if (atLeft || atRight || (Math.abs(ox) > 0.5 && dx !== 0)) {
         const resistance = 1 / (1 + Math.abs(ox) / 85);
         ox = Math.max(-70, Math.min(70, ox - dx * 0.35 * resistance));
-        hooked = true;
+        if (Math.abs(ox) < 0.5) ox = 0;
+        consumedX = true;
       }
 
-      if (hooked) {
-        if ((atTop || atBottom) && (atLeft || atRight || dx === 0)) {
-          e.preventDefault();
-        }
+      if (consumedY || consumedX) {
+        if (consumedY) dy = 0;
+        if (consumedX) dx = 0;
         applyElastic();
         startLoop();
-        if (atTop || atBottom || atLeft || atRight) {
+        if (dy === 0 && dx === 0) {
+          e.preventDefault();
           cancelScrollGlide();
           return;
         }

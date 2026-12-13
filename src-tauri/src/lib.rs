@@ -10,7 +10,12 @@ fn validate_external_url(url: &str) -> Result<&str, String> {
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
         .ok_or_else(|| "URL no permitida".to_string())?;
-    if rest.is_empty() || url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty()
+        || url
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\\' | '<' | '>'))
+    {
         return Err("URL inválida".to_string());
     }
     Ok(url)
@@ -23,28 +28,37 @@ fn open_external_url(url: String) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        Command::new("rundll32.exe")
+        let mut child = Command::new("rundll32.exe")
             .args(["url.dll,FileProtocolHandler", valid_url])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| e.to_string())?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     #[cfg(target_os = "macos")]
     {
-        Command::new("open")
+        let mut child = Command::new("open")
             .arg(valid_url)
             .spawn()
             .map_err(|e| e.to_string())?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
     {
         use std::process::Stdio;
-        Command::new("xdg-open")
+        let mut child = Command::new("xdg-open")
             .arg(valid_url)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|e| e.to_string())?;
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
     Ok(())
 }
@@ -244,6 +258,9 @@ mod tests {
         assert!(validate_external_url("javascript:alert(1)").is_err());
         assert!(validate_external_url("file:///C:/Windows/System32/calc.exe").is_err());
         assert!(validate_external_url("https://").is_err());
+        assert!(validate_external_url("https:///path").is_err());
+        assert!(validate_external_url("https://example.com/a\"b").is_err());
+        assert!(validate_external_url("https://example.com/a\\b").is_err());
         assert!(validate_external_url("https://example.com/a\ncalc").is_err());
         assert!(validate_external_url("https://example.com/a b").is_err());
     }

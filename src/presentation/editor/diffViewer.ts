@@ -32,11 +32,14 @@ const GAP_BAR_HEIGHT = 28;
 const MIN_SPLIT = 0.2;
 const MAX_SPLIT = 0.8;
 
-function readEditorRowHeight(): number {
+function readEditorFontSize(): number {
   const raw = getComputedStyle(document.documentElement).getPropertyValue("--editor-font-size").trim();
   const px = Number.parseFloat(raw);
-  if (!Number.isFinite(px) || px <= 0) return 22;
-  return Math.max(20, Math.round(px * 1.6));
+  return Number.isFinite(px) && px > 0 ? px : 14;
+}
+
+function readEditorRowHeight(): number {
+  return Math.max(20, Math.round(readEditorFontSize() * 1.6));
 }
 
 function renderInlineSegments(segments: InlineSegment[], kind: "del" | "add"): (string | HTMLElement)[] {
@@ -108,14 +111,16 @@ export function createDiffPreviewHost(parent: HTMLElement, cb: DiffHostCallbacks
   let codeOffsetX = 0;
   let maxLineChars = 0;
   let scrollRaf = 0;
+  let savedScrollTop = 0;
   let mutating = false;
   let destroyed = false;
+  let activeDragCleanup: (() => void) | null = null;
 
   const expandedGaps = new Map<string, GapExpansion>();
   const inlineCache = new Map<number, InlineWordDiff>();
 
   function getMaxCodeOffsetX(): number {
-    const approxCharPx = 8.4;
+    const approxCharPx = readEditorFontSize() * 0.64;
     const bodyW = bodyEl.clientWidth;
     if (bodyW <= 0) return 0;
     const minColW = Math.max(100, Math.min(bodyW * splitRatio, bodyW * (1 - splitRatio)) - 72);
@@ -240,6 +245,8 @@ export function createDiffPreviewHost(parent: HTMLElement, cb: DiffHostCallbacks
       const patch = buildHunkPatch(target.relPath, hunk, {
         isNewFile: target.leftText.length === 0,
         isDeletedFile: target.rightText.length === 0,
+        leftText: target.leftText,
+        rightText: target.rightText,
       });
       await gitClient.applyPatch(target.repoRoot, patch, cached, reverse);
       await cb.onMutated(target.repoRoot, target.relPath, !cached);
@@ -379,7 +386,7 @@ export function createDiffPreviewHost(parent: HTMLElement, cb: DiffHostCallbacks
     );
   }
 
-  function renderVisibleSlice(force = false) {
+  function renderVisibleSlice(force = false, syncActiveFromScroll = true) {
     if (!model || destroyed) return;
     if (model.items.length === 0) {
       renderedStart = 0;
@@ -393,14 +400,15 @@ export function createDiffPreviewHost(parent: HTMLElement, cb: DiffHostCallbacks
     const vh = bodyEl.clientHeight || 600;
     const { startIndex, endIndex } = computeVisibleRange(model.offsets, bodyEl.scrollTop, vh, 360);
 
-    // Actualizar hunk activo según scroll
-    const nextActive = findActiveHunkAtScroll(model.hunkItemIndices, model.offsets, bodyEl.scrollTop, 48);
-    if (nextActive !== activeHunkIdx) {
-      activeHunkIdx = nextActive;
-      updateNavUi();
-      // Actualizar resaltado de hunk-bar sin reconstruir todo el slice
-      for (const bar of sliceEl.querySelectorAll<HTMLElement>(".diff-hunk-bar")) {
-        bar.classList.toggle("is-active", Number(bar.dataset.hunk) === activeHunkIdx);
+    // Actualizar hunk activo según scroll del usuario (no sobrescribir saltos programáticos de jumpToHunk)
+    if (syncActiveFromScroll) {
+      const nextActive = findActiveHunkAtScroll(model.hunkItemIndices, model.offsets, bodyEl.scrollTop, 48);
+      if (nextActive !== activeHunkIdx) {
+        activeHunkIdx = nextActive;
+        updateNavUi();
+        for (const bar of sliceEl.querySelectorAll<HTMLElement>(".diff-hunk-bar")) {
+          bar.classList.toggle("is-active", Number(bar.dataset.hunk) === activeHunkIdx);
+        }
       }
     }
 
@@ -444,7 +452,7 @@ export function createDiffPreviewHost(parent: HTMLElement, cb: DiffHostCallbacks
     updateNavUi();
     const targetY = Math.max(0, model.offsets[itemIdx] - 28);
     bodyEl.scrollTop = targetY;
-    renderVisibleSlice(true);
+    renderVisibleSlice(true, false);
   }
 
   function rebuildModel() {
@@ -470,7 +478,7 @@ export function createDiffPreviewHost(parent: HTMLElement, cb: DiffHostCallbacks
 
   function render(diff: DiffPayload) {
     const isNewDiff = diff.id !== lastDiffId;
-    const prevScrollTop = bodyEl.scrollTop;
+    const prevScrollTop = bodyEl.scrollTop > 0 ? bodyEl.scrollTop : savedScrollTop;
     activeDiff = diff;
     lastDiffId = diff.id;
 
@@ -478,6 +486,7 @@ export function createDiffPreviewHost(parent: HTMLElement, cb: DiffHostCallbacks
       expandedGaps.clear();
       hideUnchanged = true;
       codeOffsetX = 0;
+      savedScrollTop = 0;
     }
     inlineCache.clear();
 
@@ -595,16 +604,20 @@ export function createDiffPreviewHost(parent: HTMLElement, cb: DiffHostCallbacks
       syncLayoutVars();
     };
     const onUp = () => {
+      activeDragCleanup = null;
       dividerEl.classList.remove("dragging");
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
       dividerEl.removeEventListener("pointermove", onMove);
       dividerEl.removeEventListener("pointerup", onUp);
       dividerEl.removeEventListener("pointercancel", onUp);
+      dividerEl.removeEventListener("lostpointercapture", onUp);
     };
+    activeDragCleanup = onUp;
     dividerEl.addEventListener("pointermove", onMove);
     dividerEl.addEventListener("pointerup", onUp);
     dividerEl.addEventListener("pointercancel", onUp);
+    dividerEl.addEventListener("lostpointercapture", onUp);
   });
 
   dividerEl.addEventListener("dblclick", () => {
@@ -667,12 +680,21 @@ export function createDiffPreviewHost(parent: HTMLElement, cb: DiffHostCallbacks
       render(diff);
     },
     hide() {
+      if (!root.hidden) {
+        savedScrollTop = bodyEl.scrollTop;
+      }
       activeDiff = null;
       root.hidden = true;
+    },
+    focus() {
+      if (!root.hidden) {
+        bodyEl.focus({ preventScroll: true });
+      }
     },
     getActive: () => activeDiff,
     destroy() {
       destroyed = true;
+      activeDragCleanup?.();
       if (scrollRaf) {
         cancelAnimationFrame(scrollRaf);
         scrollRaf = 0;

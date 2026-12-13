@@ -1,8 +1,91 @@
+<div align="center">
+
 # LumenCode
 
 **Un editor de código minimalista, rápido y nativo pensado para escribir sin distracciones.**
 
+<br />
+
+<img src="docs/assets/lumencode-preview.jpg" alt="Vista previa de LumenCode mostrando sus distintos temas visuales, explorador de archivos y resaltado de sintaxis" width="100%" />
+
+<sub><i>LumenCode en distintos temas visuales: interfaz limpia, ligera y enfocada en el código.</i></sub>
+
+</div>
+
+<br />
+
 LumenCode reúne lo esencial de un editor moderno en una interfaz ligera y coherente: edición cómoda, navegación de proyectos, control de versiones, terminal integrada y herramientas de análisis en tiempo real, todo sin la sobrecarga de los entornos tradicionales.
+
+---
+
+## Instalación
+
+Descarga la última versión desde **[GitHub Releases](https://github.com/OgeidDev/LumenCode/releases/latest)** según tu sistema operativo:
+
+### Windows
+
+1. Descarga el instalador `.exe` (NSIS) o `.msi` desde [GitHub Releases](https://github.com/OgeidDev/LumenCode/releases/latest).
+2. Ejecuta el instalador y sigue el asistente.
+
+### macOS
+
+1. Descarga el archivo `.dmg` correspondiente a tu Mac desde [GitHub Releases](https://github.com/OgeidDev/LumenCode/releases/latest):
+   - **Apple Silicon (M1/M2/M3/M4):** `aarch64`
+   - **Intel:** `x64`
+2. Abre el `.dmg` y arrastra **LumenCode** a la carpeta **Aplicaciones**.
+
+### Linux
+
+#### Arch Linux / CachyOS / EndeavourOS / Manjaro *(Recomendado: repositorio `pacman`)*
+
+Agrega el repositorio oficial una sola vez (funciona en `bash`, `zsh` y `fish`):
+
+```bash
+printf '\n[lumencode]\nSigLevel = Optional TrustAll\nServer = https://ogeiddev.github.io/LumenCode/arch/$arch\n' | sudo tee -a /etc/pacman.conf
+sudo pacman -Syu lumencode-bin
+```
+
+> Si prefieres instalar manualmente sin agregar el repositorio, descarga `lumencode-bin-*.pkg.tar.zst` desde [Releases](https://github.com/OgeidDev/LumenCode/releases/latest) y ejecuta `sudo pacman -U lumencode-bin-*.pkg.tar.zst`.
+
+#### Ubuntu / Debian / Linux Mint (`.deb`)
+
+Descarga el paquete `.deb` desde [Releases](https://github.com/OgeidDev/LumenCode/releases/latest) e instálalo con:
+
+```bash
+sudo apt install ./LumenCode_*_amd64.deb
+```
+
+#### Fedora / openSUSE (`.rpm`)
+
+Descarga el paquete `.rpm` desde [Releases](https://github.com/OgeidDev/LumenCode/releases/latest) e instálalo con:
+
+```bash
+sudo dnf install ./LumenCode-*.rpm
+```
+
+#### Cualquier distribución (`.AppImage`)
+
+Descarga el `.AppImage` desde [Releases](https://github.com/OgeidDev/LumenCode/releases/latest), dale permisos de ejecución y ábrelo:
+
+```bash
+chmod +x LumenCode_*.AppImage
+./LumenCode_*.AppImage
+```
+
+---
+
+### Actualizaciones
+
+| Plataforma / Formato | ¿Se actualiza sola? | Cómo actualizar |
+| --- | :---: | --- |
+| **Windows** (`.exe` / `.msi`) | ✅ Sí | Automático desde el botón **Actualizar** dentro de LumenCode. |
+| **macOS** (`.dmg`) | ✅ Sí | Automático desde el botón **Actualizar** dentro de LumenCode. |
+| **Linux (`.AppImage`)** | ✅ Sí | Automático desde el botón **Actualizar** dentro de LumenCode. |
+| **Arch / CachyOS** (repo `pacman`) | 🔔 Aviso en la app | Ejecuta `sudo pacman -Syu` (actualiza junto con el sistema). |
+| **Linux nativo** (`.deb`, `.rpm`, `.pkg.tar.zst` manual) | 🔔 Aviso en la app | Haz clic en **Actualizar** para abrir el último Release e instala el paquete nuevo con `apt`, `dnf` o `pacman -U`. |
+
+> **¿Por qué Linux nativo no sobrescribe el binario automáticamente?**  
+> En instalaciones del sistema (`/usr/bin/lumen`), el ejecutable pertenece al gestor de paquetes (`pacman`, `apt`, `dnf`) y está enlazado a tu `webkit2gtk` y drivers GPU nativos. Por seguridad y estabilidad (especialmente en Wayland/NVIDIA), LumenCode te avisa cuando hay una versión nueva en lugar de sobrescribirlo con un AppImage.
 
 ---
 
@@ -78,12 +161,6 @@ LumenCode reconoce y resalta, entre otros:
 JavaScript, TypeScript, JSX/TSX, HTML, CSS, JSON, Markdown, Python, Rust, C/C++, Java, C#, Go, PHP, SQL, YAML, XML, TOML, Kotlin, Swift, Dart, Ruby, Lua, Shell, PowerShell, Dockerfile y archivos de configuración habituales.
 
 La lista crece con el proyecto.
-
----
-
-## Plataformas
-
-Disponible para **Windows**, **macOS** y **Linux**.
 
 ---
 

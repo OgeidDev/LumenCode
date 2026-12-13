@@ -149,17 +149,27 @@ export function languageFor(path: string | null): Lang {
 export interface LspServerSpec {
   /** Clave compartida del proceso (ej. "typescript" para js/jsx/ts/tsx) */
   serverKey: string;
+  /** Nombre legible para mostrar en la barra de estado */
+  label: string;
   /** languageId estándar LSP */
   languageId: string;
   /** Candidatos [comando, args] ordenados por preferencia */
   candidates: [string, string[]][];
+  /** Comando oficial sugerido para instalar el servidor LSP */
+  installHint: string;
 }
 
 export function lspSpecFor(path: string | null): LspServerSpec | null {
   if (!path) return null;
   const fileName = path.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   if (fileName === "dockerfile" || fileName.startsWith("dockerfile.")) {
-    return { serverKey: "dockerfile", languageId: "dockerfile", candidates: [["docker-langserver", ["--stdio"]]] };
+    return {
+      serverKey: "dockerfile",
+      label: "Dockerfile",
+      languageId: "dockerfile",
+      candidates: [["docker-langserver", ["--stdio"]]],
+      installHint: "npm i -g dockerfile-language-server-nodejs",
+    };
   }
 
   const ext = fileExtensionOf(fileName);
@@ -167,79 +177,264 @@ export function lspSpecFor(path: string | null): LspServerSpec | null {
     case "js":
     case "mjs":
     case "cjs":
-      return { serverKey: "typescript", languageId: "javascriptreact", candidates: [["typescript-language-server", ["--stdio"]]] };
     case "jsx":
-      return { serverKey: "typescript", languageId: "javascriptreact", candidates: [["typescript-language-server", ["--stdio"]]] };
+      return {
+        serverKey: "typescript",
+        label: "TypeScript / JS",
+        languageId: "javascriptreact",
+        candidates: [
+          ["typescript-language-server", ["--stdio"]],
+          ["vtsls", ["--stdio"]],
+        ],
+        installHint: "npm i -g typescript-language-server typescript",
+      };
     case "ts":
     case "mts":
     case "cts":
-      return { serverKey: "typescript", languageId: "typescript", candidates: [["typescript-language-server", ["--stdio"]]] };
+      return {
+        serverKey: "typescript",
+        label: "TypeScript / JS",
+        languageId: "typescript",
+        candidates: [
+          ["typescript-language-server", ["--stdio"]],
+          ["vtsls", ["--stdio"]],
+        ],
+        installHint: "npm i -g typescript-language-server typescript",
+      };
     case "tsx":
-      return { serverKey: "typescript", languageId: "typescriptreact", candidates: [["typescript-language-server", ["--stdio"]]] };
+      return {
+        serverKey: "typescript",
+        label: "TypeScript / React",
+        languageId: "typescriptreact",
+        candidates: [
+          ["typescript-language-server", ["--stdio"]],
+          ["vtsls", ["--stdio"]],
+        ],
+        installHint: "npm i -g typescript-language-server typescript",
+      };
+    case "vue":
+      return {
+        serverKey: "vue",
+        label: "Vue (Volar)",
+        languageId: "vue",
+        candidates: [["vue-language-server", ["--stdio"]]],
+        installHint: "npm i -g @vue/language-server",
+      };
+    case "svelte":
+      return {
+        serverKey: "svelte",
+        label: "Svelte",
+        languageId: "svelte",
+        candidates: [["svelteserver", ["--stdio"]]],
+        installHint: "npm i -g svelte-language-server",
+      };
+    case "astro":
+      return {
+        serverKey: "astro",
+        label: "Astro",
+        languageId: "astro",
+        candidates: [["astro-ls", ["--stdio"]]],
+        installHint: "npm i -g @astrojs/language-server",
+      };
     case "html":
     case "htm":
-    case "astro":
-    case "vue":
-    case "svelte":
-      return { serverKey: "html", languageId: "html", candidates: [["vscode-html-language-server", ["--stdio"]]] };
+      return {
+        serverKey: "html",
+        label: "HTML",
+        languageId: "html",
+        candidates: [["vscode-html-language-server", ["--stdio"]]],
+        installHint: "npm i -g vscode-langservers-extracted",
+      };
     case "css":
     case "scss":
     case "less":
-      return { serverKey: "css", languageId: ext === "scss" ? "scss" : ext === "less" ? "less" : "css", candidates: [["vscode-css-language-server", ["--stdio"]]] };
+      return {
+        serverKey: "css",
+        label: "CSS / SCSS / LESS",
+        languageId: ext === "scss" ? "scss" : ext === "less" ? "less" : "css",
+        candidates: [["vscode-css-language-server", ["--stdio"]]],
+        installHint: "npm i -g vscode-langservers-extracted",
+      };
     case "json":
     case "jsonc":
-      return { serverKey: "json", languageId: ext === "jsonc" ? "jsonc" : "json", candidates: [["vscode-json-language-server", ["--stdio"]]] };
+      return {
+        serverKey: "json",
+        label: "JSON",
+        languageId: ext === "jsonc" ? "jsonc" : "json",
+        candidates: [["vscode-json-language-server", ["--stdio"]]],
+        installHint: "npm i -g vscode-langservers-extracted",
+      };
     case "dart":
-      return { serverKey: "dart", languageId: "dart", candidates: [["dart", ["language-server", "--protocol=lsp"]]] };
+      return {
+        serverKey: "dart",
+        label: "Dart / Flutter",
+        languageId: "dart",
+        candidates: [["dart", ["language-server", "--protocol=lsp"]]],
+        installHint: "Instala el Dart / Flutter SDK (incluye dart language-server)",
+      };
     case "kt":
     case "kts":
-      return { serverKey: "kotlin", languageId: "kotlin", candidates: [["kotlin-language-server", []]] };
+      return {
+        serverKey: "kotlin",
+        label: "Kotlin",
+        languageId: "kotlin",
+        candidates: [["kotlin-language-server", []]],
+        installHint: "Instala kotlin-language-server (brew / pacman / GitHub Releases)",
+      };
     case "java":
-      return { serverKey: "java", languageId: "java", candidates: [["jdtls", []]] };
+      return {
+        serverKey: "java",
+        label: "Java (JDTLS)",
+        languageId: "java",
+        candidates: [["jdtls", []]],
+        installHint: "Instala Eclipse jdtls (pacman -S jdtls / brew install jdtls)",
+      };
     case "swift":
-      return { serverKey: "swift", languageId: "swift", candidates: [["sourcekit-lsp", []]] };
+      return {
+        serverKey: "swift",
+        label: "Swift",
+        languageId: "swift",
+        candidates: [["sourcekit-lsp", []]],
+        installHint: "Instala Xcode Command Line Tools o Swift toolchain (incluye sourcekit-lsp)",
+      };
     case "rs":
-      return { serverKey: "rust", languageId: "rust", candidates: [["rust-analyzer", []]] };
+      return {
+        serverKey: "rust",
+        label: "Rust Analyzer",
+        languageId: "rust",
+        candidates: [["rust-analyzer", []]],
+        installHint: "rustup component add rust-analyzer",
+      };
     case "py":
     case "pyw":
-      return { serverKey: "python", languageId: "python", candidates: [["pyright-langserver", ["--stdio"]], ["pylsp", []]] };
+      return {
+        serverKey: "python",
+        label: "Python (Pyright)",
+        languageId: "python",
+        candidates: [
+          ["basedpyright-langserver", ["--stdio"]],
+          ["pyright-langserver", ["--stdio"]],
+          ["pylsp", []],
+        ],
+        installHint: "pip install basedpyright  (o: npm i -g pyright)",
+      };
     case "go":
-      return { serverKey: "go", languageId: "go", candidates: [["gopls", []]] };
+      return {
+        serverKey: "go",
+        label: "Go (gopls)",
+        languageId: "go",
+        candidates: [["gopls", []]],
+        installHint: "go install golang.org/x/tools/gopls@latest",
+      };
     case "cs":
-      return { serverKey: "csharp", languageId: "csharp", candidates: [["csharp-ls", []], ["omnisharp", ["-lsp"]]] };
+      return {
+        serverKey: "csharp",
+        label: "C#",
+        languageId: "csharp",
+        candidates: [
+          ["csharp-ls", []],
+          ["omnisharp", ["-lsp"]],
+        ],
+        installHint: "dotnet tool install --global csharp-ls",
+      };
     case "php":
-      return { serverKey: "php", languageId: "php", candidates: [["intelephense", ["--stdio"]], ["phpactor", ["language-server"]]] };
+      return {
+        serverKey: "php",
+        label: "PHP",
+        languageId: "php",
+        candidates: [
+          ["intelephense", ["--stdio"]],
+          ["phpactor", ["language-server"]],
+        ],
+        installHint: "npm i -g intelephense",
+      };
     case "rb":
-      return { serverKey: "ruby", languageId: "ruby", candidates: [["ruby-lsp", []], ["solargraph", ["stdio"]]] };
+      return {
+        serverKey: "ruby",
+        label: "Ruby",
+        languageId: "ruby",
+        candidates: [
+          ["ruby-lsp", []],
+          ["solargraph", ["stdio"]],
+        ],
+        installHint: "gem install ruby-lsp",
+      };
     case "lua":
-      return { serverKey: "lua", languageId: "lua", candidates: [["lua-language-server", []]] };
+      return {
+        serverKey: "lua",
+        label: "Lua",
+        languageId: "lua",
+        candidates: [["lua-language-server", []]],
+        installHint: "pacman -S lua-language-server  (o: brew install lua-language-server)",
+      };
     case "c":
     case "h":
-      return { serverKey: "cpp", languageId: "c", candidates: [["clangd", []]] };
     case "cpp":
     case "hpp":
     case "cc":
     case "cxx":
-      return { serverKey: "cpp", languageId: "cpp", candidates: [["clangd", []]] };
+      return {
+        serverKey: "cpp",
+        label: "C / C++ (clangd)",
+        languageId: ext === "c" || ext === "h" ? "c" : "cpp",
+        candidates: [["clangd", []]],
+        installHint: "pacman -S clang  (o: apt install clangd / brew install llvm)",
+      };
     case "sql":
-      return { serverKey: "sql", languageId: "sql", candidates: [["sqls", []]] };
+      return {
+        serverKey: "sql",
+        label: "SQL",
+        languageId: "sql",
+        candidates: [["sqls", []]],
+        installHint: "go install github.com/sqls-server/sqls@latest",
+      };
     case "yml":
     case "yaml":
-      return { serverKey: "yaml", languageId: "yaml", candidates: [["yaml-language-server", ["--stdio"]]] };
+      return {
+        serverKey: "yaml",
+        label: "YAML",
+        languageId: "yaml",
+        candidates: [["yaml-language-server", ["--stdio"]]],
+        installHint: "npm i -g yaml-language-server",
+      };
     case "toml":
-      return { serverKey: "toml", languageId: "toml", candidates: [["taplo", ["lsp", "stdio"]]] };
+      return {
+        serverKey: "toml",
+        label: "TOML (Taplo)",
+        languageId: "toml",
+        candidates: [["taplo", ["lsp", "stdio"]]],
+        installHint: "cargo install taplo-cli --features lsp",
+      };
     case "xml":
     case "svg":
     case "plist":
     case "iml":
-      return { serverKey: "xml", languageId: "xml", candidates: [["lemminx", []]] };
+      return {
+        serverKey: "xml",
+        label: "XML",
+        languageId: "xml",
+        candidates: [["lemminx", []]],
+        installHint: "Instala lemminx (brew install lemminx / GitHub Releases)",
+      };
     case "md":
     case "markdown":
-      return { serverKey: "markdown", languageId: "markdown", candidates: [["marksman", ["server"]]] };
+      return {
+        serverKey: "markdown",
+        label: "Markdown",
+        languageId: "markdown",
+        candidates: [["marksman", ["server"]]],
+        installHint: "pacman -S marksman  (o: brew install marksman)",
+      };
     case "sh":
     case "bash":
     case "zsh":
-      return { serverKey: "shell", languageId: "shellscript", candidates: [["bash-language-server", ["start"]]] };
+      return {
+        serverKey: "shell",
+        label: "Shell / Bash",
+        languageId: "shellscript",
+        candidates: [["bash-language-server", ["start"]]],
+        installHint: "npm i -g bash-language-server",
+      };
     default:
       return null;
   }

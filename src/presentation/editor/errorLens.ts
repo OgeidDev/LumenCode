@@ -1,4 +1,3 @@
-import { LRLanguage, LanguageSupport, syntaxTree } from "@codemirror/language";
 import { RangeSetBuilder, StateEffect, StateField, Text, type Extension } from "@codemirror/state";
 import {
   Decoration,
@@ -10,10 +9,8 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
-import type { SyntaxNodeRef, Tree } from "@lezer/common";
 import { lspClient, type LspDiagnostic } from "../../infraestructure/lspClient";
 import { isWebLangFile, validateWebFileAsync } from "../../infraestructure/webLangClient";
-import { languageFor } from "./languages";
 
 export type DiagnosticSeverity = "error" | "warning" | "info";
 
@@ -33,10 +30,6 @@ const SEVERITY_RANK: Record<DiagnosticSeverity, number> = {
   warning: 2,
   info: 1,
 };
-
-const SKIP_LEZER_FALLBACK_EXTS = new Set([
-  "html", "htm", "css", "scss", "less", "vue", "svelte", "astro", "jsonc",
-]);
 
 class ErrorLensWidget extends WidgetType {
   constructor(
@@ -169,14 +162,16 @@ export const diagnosticsField = StateField.define<{
       const remapped = value.list.map((d) => {
         const nextFrom = Math.min(tr.state.doc.length, tr.changes.mapPos(d.from, 1));
         const nextTo = Math.max(nextFrom, Math.min(tr.state.doc.length, tr.changes.mapPos(d.to, -1)));
-        const nextLine = tr.state.doc.lineAt(nextFrom).number;
-        return nextFrom === d.from && nextTo === d.to && nextLine === d.line
+        const nextLineObj = tr.state.doc.lineAt(nextFrom);
+        const nextLine = nextLineObj.number;
+        const nextCol = nextFrom - nextLineObj.from + 1;
+        return nextFrom === d.from && nextTo === d.to && nextLine === d.line && nextCol === d.column
           ? d
-          : { ...d, from: nextFrom, to: nextTo, line: nextLine };
+          : { ...d, from: nextFrom, to: nextTo, line: nextLine, column: nextCol };
       });
       return {
         list: remapped,
-        decorations: value.decorations.map(tr.changes),
+        decorations: buildDecorations(tr.state.doc, remapped),
       };
     }
     return value;
@@ -213,76 +208,23 @@ export function lspDiagnosticsToLumen(doc: Text, lspDiags: LspDiagnostic[]): Lum
     const lineObj = doc.lineAt(from);
     const severity: DiagnosticSeverity =
       d.severity === 1 ? "error" : d.severity === 2 ? "warning" : "info";
-    const prefix = d.source ? `[${d.source}] ` : "";
     return {
       from,
       to,
       line: lineObj.number,
       column: from - lineObj.from + 1,
       severity,
-      message: `${prefix}${d.message}`,
+      message: d.message,
     };
   });
 }
 
-function isBenignJsxCommentError(doc: Text, ref: SyntaxNodeRef): boolean {
-  let cur = ref.node.parent;
-  while (cur && cur.name !== "JSXEscape") cur = cur.parent;
-  if (!cur) return false;
-  if (doc.sliceString(cur.to, cur.to + 1) !== "}") return false;
-  const text = doc.sliceString(cur.from, cur.to);
-  const inner = text
-    .replace(/^\{/, "")
-    .replace(/\/\*[\s\S]*?\*\//g, "")
-    .replace(/\/\/[^\n]*/g, "")
-    .trim();
-  return inner.length === 0;
-}
-
-function isBenignTsCatchTypeAnnotation(doc: Text, ref: SyntaxNodeRef, ext: string): boolean {
-  if (ext !== "ts" && ext !== "tsx" && ext !== "mts" && ext !== "cts") return false;
-  const parent = ref.node.parent;
-  if (!parent || parent.name !== "CatchClause") return false;
-  const snippet = doc.sliceString(ref.from, Math.min(ref.to, ref.from + 12)).trim();
-  if (snippet !== ":" && snippet !== "any" && snippet !== "unknown") return false;
-  const clauseHead = doc.sliceString(parent.from, Math.min(parent.to, parent.from + 120));
-  const m = /^catch\s*\(\s*[A-Za-z_$][\w$]*\s*:\s*(?:any|unknown)\s*\)/.exec(clauseHead);
-  if (!m) return false;
-  return ref.from >= parent.from && ref.to <= parent.from + m[0].length;
-}
-
-function isBenignTsArrowTypePredicate(doc: Text, ref: SyntaxNodeRef, ext: string): boolean {
-  if (ext !== "ts" && ext !== "tsx" && ext !== "mts" && ext !== "cts") return false;
-  const line = doc.lineAt(ref.from);
-  const relPos = ref.from - line.from;
-  const predRe =
-    /\)\s*:\s*(?:asserts\s+(?:this|[A-Za-z_$][\w$]*)(?:\s+is\s+[^=>\n]+)?|(?:this|[A-Za-z_$][\w$]*)\s+is\s+[^=>\n]+)\s*=>/g;
-  let m: RegExpExecArray | null;
-  while ((m = predRe.exec(line.text)) !== null) {
-    if (relPos >= m.index && relPos <= m.index + m[0].length) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function describeSyntaxError(doc: Text, ref: SyntaxNodeRef, snippet: string): string {
-  const parentName = ref.node.parent?.name ?? "";
-  if (parentName === "JSXElement" || parentName === "JSXOpenTag" || parentName === "JSXCloseTag") {
-    return snippet ? `Etiqueta JSX inválida o sin cerrar cerca de '${snippet}'` : "Etiqueta JSX sin cerrar";
-  }
-  if (parentName === "OpenTag" || parentName === "Element") {
-    return snippet ? `Etiqueta HTML inválida cerca de '${snippet}'` : "Etiqueta HTML sin cerrar";
-  }
-  if (parentName === "Block" || parentName === "ObjectExpression" || parentName === "JSXEscape") {
-    return snippet ? `Se esperaba '}' o expresión válida cerca de '${snippet}'` : "Se esperaba '}' de cierre";
-  }
-  if (parentName === "ArgList" || parentName === "ParamList" || parentName === "ParenthesizedExpression") {
-    return snippet ? `Se esperaba ')' cerca de '${snippet}'` : "Se esperaba ')' de cierre";
-  }
-  if (snippet) return `Error de sintaxis cerca de '${snippet}'`;
-  const lineText = doc.lineAt(ref.from).text.trim();
-  return lineText ? `Error de sintaxis al final de '${lineText.slice(-24)}'` : "Error de sintaxis";
+function isStrictJsonFile(filePath: string): boolean {
+  const fileName = filePath.split(/[\\/]/).pop()?.toLowerCase() ?? "";
+  if (!fileName.endsWith(".json")) return false;
+  if (fileName === "package-lock.json") return false;
+  if (fileName.startsWith("tsconfig") || fileName.startsWith("jsconfig")) return false;
+  return true;
 }
 
 function collectJsonParseError(doc: Text): LumenDiagnostic[] {
@@ -309,198 +251,39 @@ function collectJsonParseError(doc: Text): LumenDiagnostic[] {
         line: lineObj.number,
         column: offset - lineObj.from + 1,
         severity: "error",
-        message: `[JSON] ${msg}`,
+        message: msg,
       },
     ];
   }
 }
 
-function collectJsxTagErrors(doc: Text, tree: ReturnType<typeof syntaxTree>): LumenDiagnostic[] {
-  const stack: { name: string; from: number; to: number; line: number }[] = [];
-  const errors: LumenDiagnostic[] = [];
-
-  tree.iterate({
-    enter(node) {
-      if (node.name === "JSXOpenTag") {
-        const raw = doc.sliceString(node.from, Math.min(node.to, node.from + 80));
-        const m = /^<\s*([A-Za-z_$][\w$.:-]*)/.exec(raw);
-        if (m) {
-          const lineObj = doc.lineAt(node.from);
-          stack.push({ name: m[1], from: node.from, to: node.from + m[0].length, line: lineObj.number });
-        }
-        return;
-      }
-
-      if (node.name === "JSXCloseTag") {
-        const raw = doc.sliceString(node.from, Math.min(node.to, node.from + 80));
-        const m = /^<\/\s*([A-Za-z_$][\w$.:-]*)/.exec(raw);
-        if (!m) return false;
-        const closeName = m[1];
-
-        let matchIdx = -1;
-        for (let i = stack.length - 1; i >= 0; i--) {
-          if (stack[i].name === closeName) {
-            matchIdx = i;
-            break;
-          }
-        }
-
-        if (matchIdx === -1) {
-          const lineObj = doc.lineAt(node.from);
-          errors.push({
-            from: node.from,
-            to: node.to,
-            line: lineObj.number,
-            column: node.from - lineObj.from + 1,
-            severity: "error",
-            message: `Etiqueta de cierre </${closeName}> sin apertura correspondiente`,
-          });
-        } else {
-          // Cualquier etiqueta abierta encima de la coincidencia quedo sin cerrar
-          while (stack.length - 1 > matchIdx) {
-            const unclosed = stack.pop()!;
-            const lineObj = doc.line(unclosed.line);
-            errors.push({
-              from: unclosed.from,
-              to: unclosed.to,
-              line: unclosed.line,
-              column: unclosed.from - lineObj.from + 1,
-              severity: "error",
-              message: `Etiqueta JSX <${unclosed.name}> sin cerrar (se esperaba </${unclosed.name}>)`,
-            });
-          }
-          stack.pop();
-        }
-        return false;
-      }
-    },
-  });
-
-  for (const unclosed of stack) {
-    const lineObj = doc.line(unclosed.line);
-    errors.push({
-      from: unclosed.from,
-      to: unclosed.to,
-      line: unclosed.line,
-      column: unclosed.from - lineObj.from + 1,
-      severity: "error",
-      message: `Etiqueta JSX <${unclosed.name}> sin cerrar (se esperaba </${unclosed.name}>)`,
-    });
-  }
-
-  return errors;
-}
-
-function shouldSkipSyntaxFallback(filePath: string): { skip: boolean; ext: string } {
-  const fileName = filePath.split(/[\\/]/).pop()?.toLowerCase() ?? "";
-  const ext = fileName.includes(".") ? fileName.split(".").pop() ?? "" : "";
-  const skip =
-    SKIP_LEZER_FALLBACK_EXTS.has(ext) ||
-    fileName === "package-lock.json" ||
-    fileName.startsWith("tsconfig") ||
-    fileName.startsWith("jsconfig");
-  return { skip, ext };
-}
-
-function collectTreeDiagnostics(doc: Text, tree: Tree, ext: string): LumenDiagnostic[] {
-  const errors: LumenDiagnostic[] = [];
-  const seenLines = new Set<number>();
-
-  const isJsxLike = ["js", "jsx", "tsx", "mjs", "cjs"].includes(ext);
-  const jsxErrors = isJsxLike ? collectJsxTagErrors(doc, tree) : [];
-  for (const err of jsxErrors) {
-    if (!seenLines.has(err.line)) {
-      seenLines.add(err.line);
-      errors.push(err);
-    }
-  }
-
-  tree.iterate({
-    enter(node) {
-      if (errors.length >= 25) return false;
-      if (!node.type.isError) return;
-      if (isBenignJsxCommentError(doc, node)) return;
-      if (isBenignTsCatchTypeAnnotation(doc, node, ext)) return;
-      if (isBenignTsArrowTypePredicate(doc, node, ext)) return;
-
-      // Si ya reportamos etiquetas JSX sin cerrar en su linea real, evita el error en cascada al final del archivo
-      if (jsxErrors.length > 0 && node.from === node.to && node.from >= doc.length - 1) return;
-
-      const lineObj = doc.lineAt(node.from);
-      if (seenLines.has(lineObj.number)) return;
-      seenLines.add(lineObj.number);
-
-      const snippet = doc.sliceString(node.from, Math.min(node.to, node.from + 20)).trim();
-      errors.push({
-        from: node.from,
-        to: Math.max(node.to, Math.min(node.from + 1, doc.length)),
-        line: lineObj.number,
-        column: node.from - lineObj.from + 1,
-        severity: "error",
-        message: describeSyntaxError(doc, node, snippet),
-      });
-    },
-  });
-
-  return errors;
-}
-
 const MAX_HEADLESS_DIAG_BYTES = 160_000;
 
 /**
- * Analiza errores de sintaxis/JSON/JSX de cualquier archivo del workspace sin necesidad
- * de tenerlo abierto en una pestaña (para poblar el panel Problems de todo el proyecto).
- */
-export function analyzeFileDiagnostics(filePath: string, content: string): LumenDiagnostic[] {
-  if (!content || content.length > MAX_HEADLESS_DIAG_BYTES) return [];
-  const { skip, ext } = shouldSkipSyntaxFallback(filePath);
-  if (skip) return [];
-
-  try {
-    const doc = Text.of(content.split(/\r?\n/));
-    if (ext === "json") {
-      return collectJsonParseError(doc);
-    }
-
-    const lang = languageFor(filePath);
-    if (lang.support instanceof LanguageSupport && lang.support.language instanceof LRLanguage) {
-      const tree = lang.support.language.parser.parse(doc.toString());
-      return collectTreeDiagnostics(doc, tree, ext);
-    }
-    return [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Versión asíncrona que delega HTML/CSS/SCSS/LESS al Web Worker con los servicios
- * oficiales de VS Code (sin bloquear el hilo UI) y usa el fallback local para el resto.
+ * Validación integrada estricta (cero heurísticas ni falsos positivos de Lezer):
+ * - JSON estricto: JSON.parse
+ * - HTML / CSS / SCSS / LESS: servicios oficiales de VS Code en Web Worker
+ * - Todos los demás lenguajes: 100% vía servidor LSP real.
  */
 export async function analyzeFileDiagnosticsAsync(
   filePath: string,
   content: string,
 ): Promise<LumenDiagnostic[]> {
-  if (!content) return [];
+  if (!content || content.length > MAX_HEADLESS_DIAG_BYTES) return [];
   if (isWebLangFile(filePath)) {
     return validateWebFileAsync(filePath, content);
   }
-  return analyzeFileDiagnostics(filePath, content);
-}
-
-function collectSyntaxDiagnostics(view: EditorView, filePath: string): LumenDiagnostic[] {
-  const { skip, ext } = shouldSkipSyntaxFallback(filePath);
-  if (skip) return [];
-
-  const doc = view.state.doc;
-  if (ext === "json") {
-    return collectJsonParseError(doc);
+  if (isStrictJsonFile(filePath)) {
+    try {
+      return collectJsonParseError(Text.of(content.split(/\r?\n/)));
+    } catch {
+      return [];
+    }
   }
-
-  return collectTreeDiagnostics(doc, syntaxTree(view.state), ext);
+  return [];
 }
 
-function createSyntaxFallbackPlugin(
+function createBuiltinValidatorPlugin(
   getPath: () => string,
   onDiagnostics?: (path: string, diags: LumenDiagnostic[]) => void,
 ) {
@@ -509,8 +292,16 @@ function createSyntaxFallbackPlugin(
       private timer: ReturnType<typeof setTimeout> | null = null;
       private runGen = 0;
       private destroyed = false;
+      private unsubscribeLsp: () => void;
 
       constructor(private view: EditorView) {
+        this.unsubscribeLsp = lspClient.onStatusChange(() => {
+          if (this.destroyed) return;
+          const path = getPath();
+          if ((isWebLangFile(path) || isStrictJsonFile(path)) && !lspClient.hasActiveServerFor(path)) {
+            this.schedule();
+          }
+        });
         this.schedule();
       }
 
@@ -538,15 +329,23 @@ function createSyntaxFallbackPlugin(
             return;
           }
 
-          const diags = collectSyntaxDiagnostics(this.view, path);
-          this.view.dispatch({ effects: setDiagnosticsEffect.of(diags) });
-          onDiagnostics?.(path, diags);
+          if (isStrictJsonFile(path)) {
+            if (this.view.state.doc.length > MAX_HEADLESS_DIAG_BYTES) {
+              this.view.dispatch({ effects: setDiagnosticsEffect.of([]) });
+              onDiagnostics?.(path, []);
+              return;
+            }
+            const diags = collectJsonParseError(this.view.state.doc);
+            this.view.dispatch({ effects: setDiagnosticsEffect.of(diags) });
+            onDiagnostics?.(path, diags);
+          }
         }, 320);
       }
 
       destroy() {
         this.destroyed = true;
         this.runGen++;
+        this.unsubscribeLsp();
         if (this.timer) clearTimeout(this.timer);
       }
     },
@@ -557,5 +356,5 @@ export function errorLensExtension(
   getPath: () => string,
   onDiagnostics?: (path: string, diags: LumenDiagnostic[]) => void,
 ): Extension {
-  return [diagnosticsField, errorLensGutter, createSyntaxFallbackPlugin(getPath, onDiagnostics)];
+  return [diagnosticsField, errorLensGutter, createBuiltinValidatorPlugin(getPath, onDiagnostics)];
 }

@@ -373,17 +373,48 @@ export function computeSideBySideRows(originalText: string, modifiedText: string
 export function buildHunkPatch(
   relPath: string,
   hunk: DiffHunk,
-  opts?: { isNewFile?: boolean; isDeletedFile?: boolean },
+  opts?: {
+    isNewFile?: boolean;
+    isDeletedFile?: boolean;
+    leftText?: string;
+    rightText?: string;
+  },
 ): string {
   const cleanPath = relPath.replace(/\\/g, "/");
   const isNewFile = Boolean(opts?.isNewFile && hunk.oldStart === 0 && hunk.oldCount === 0);
   const isDeletedFile = Boolean(opts?.isDeletedFile && hunk.newStart === 0 && hunk.newCount === 0);
-  const lines = [
+  const useCrlf = Boolean(
+    opts?.leftText?.includes("\r\n") || (!opts?.leftText && opts?.rightText?.includes("\r\n")),
+  );
+
+  const oldTotal = opts?.leftText ? splitLines(opts.leftText).length : -1;
+  const newTotal = opts?.rightText ? splitLines(opts.rightText).length : -1;
+  const oldMissingEol =
+    Boolean(opts?.leftText && !opts.leftText.endsWith("\n")) &&
+    hunk.oldCount > 0 &&
+    oldTotal > 0 &&
+    hunk.oldStart + hunk.oldCount - 1 === oldTotal;
+  const newMissingEol =
+    Boolean(opts?.rightText && !opts.rightText.endsWith("\n")) &&
+    hunk.newCount > 0 &&
+    newTotal > 0 &&
+    hunk.newStart + hunk.newCount - 1 === newTotal;
+
+  const lines: string[] = [
     isNewFile ? "--- /dev/null" : `--- a/${cleanPath}`,
     isDeletedFile ? "+++ /dev/null" : `+++ b/${cleanPath}`,
     `@@ -${hunk.oldStart},${hunk.oldCount} +${hunk.newStart},${hunk.newCount} @@`,
-    ...hunk.oldLines.map((l) => `-${l}`),
-    ...hunk.newLines.map((l) => `+${l}`),
   ];
+  for (let i = 0; i < hunk.oldLines.length; i++) {
+    const isLastWithoutEol = oldMissingEol && i === hunk.oldLines.length - 1;
+    lines.push(`-${hunk.oldLines[i]}${useCrlf && !isLastWithoutEol ? "\r" : ""}`);
+  }
+  if (oldMissingEol) lines.push("\\ No newline at end of file");
+  for (let i = 0; i < hunk.newLines.length; i++) {
+    const isLastWithoutEol = newMissingEol && i === hunk.newLines.length - 1;
+    lines.push(`+${hunk.newLines[i]}${useCrlf && !isLastWithoutEol ? "\r" : ""}`);
+  }
+  if (newMissingEol) lines.push("\\ No newline at end of file");
+
   return lines.join("\n") + "\n";
 }

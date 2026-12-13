@@ -355,6 +355,9 @@ pub(crate) fn validate_repo_rel_path(rel: &str) -> Result<PathBuf, String> {
     for comp in Path::new(&normalized).components() {
         match comp {
             std::path::Component::Normal(part) if !part.is_empty() => {
+                if count == 0 && part.to_string_lossy().eq_ignore_ascii_case(".git") {
+                    return Err("No se permite operar directamente sobre el directorio .git".to_string());
+                }
                 clean.push(part);
                 count += 1;
             }
@@ -506,7 +509,12 @@ pub async fn git_commit(root_path: String, message: String, amend: bool) -> Resu
 #[tauri::command]
 pub async fn git_undo_last_commit(root_path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        run_git(&root_path, &["reset", "--soft", "HEAD~1"])?;
+        // Si existe HEAD~1, hacemos reset suave normal; si es el commit inicial, borramos la ref HEAD manteniendo el staging.
+        if run_git(&root_path, &["rev-parse", "--verify", "HEAD~1"]).is_ok() {
+            run_git(&root_path, &["reset", "--soft", "HEAD~1"])?;
+        } else {
+            run_git(&root_path, &["update-ref", "-d", "HEAD"])?;
+        }
         Ok(())
     })
     .await
@@ -553,7 +561,7 @@ pub async fn git_checkout(root_path: String, branch: String, create: bool) -> Re
         if create {
             run_git(&root_path, &["checkout", "-b", b])?;
         } else {
-            run_git(&root_path, &["checkout", b])?;
+            run_git(&root_path, &["checkout", b, "--"])?;
         }
         Ok(())
     })
@@ -647,11 +655,16 @@ pub async fn git_apply_patch(
             .spawn()
             .map_err(|e| e.to_string())?;
 
-        if let Some(mut stdin) = child.stdin.take() {
-            // No abortar en BrokenPipe: esperar al proceso hijo para recoger el stderr real de `git apply`.
-            let _ = stdin.write_all(patch.as_bytes());
-        }
+        let writer_handle = child.stdin.take().map(|mut stdin| {
+            std::thread::spawn(move || {
+                // Escribir en un hilo aparte evita deadlock de buffer de pipe cuando stdout/stderr emiten mucha salida.
+                let _ = stdin.write_all(patch.as_bytes());
+            })
+        });
         let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        if let Some(handle) = writer_handle {
+            let _ = handle.join();
+        }
         if out.status.success() {
             Ok(())
         } else {
@@ -853,6 +866,9 @@ mod tests {
         assert!(validate_repo_rel_path("C:\\Windows\\System32").is_err());
         assert!(validate_repo_rel_path("-rf").is_err());
         assert!(validate_repo_rel_path("--orphan").is_err());
+        assert!(validate_repo_rel_path(".git").is_err());
+        assert!(validate_repo_rel_path(".git/config").is_err());
+        assert!(validate_repo_rel_path(".GIT/HEAD").is_err());
     }
 
     #[test]

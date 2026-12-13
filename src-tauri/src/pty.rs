@@ -5,16 +5,18 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter, State};
 
 static NEXT_PTY_ID: AtomicU32 = AtomicU32::new(1);
 
 const PTY_READ_BUF_BYTES: usize = 8192;
+const PTY_WRITE_QUEUE_CAP: usize = 512;
 
 struct PtySession {
     master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
-    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    stdin_tx: Option<SyncSender<Vec<u8>>>,
     killer: Box<dyn ChildKiller + Send + Sync>,
     pid: Option<u32>,
 }
@@ -71,11 +73,11 @@ fn force_kill_pid(pid: u32) {
 }
 
 fn terminate_session(mut session: PtySession) {
+    drop(session.stdin_tx.take());
     if let Some(pid) = session.pid {
         force_kill_pid(pid);
     }
     let _ = session.killer.kill();
-    drop(session.writer);
     drop(session.master);
 }
 
@@ -304,19 +306,36 @@ pub async fn pty_spawn(
 
         let pid = child.process_id();
         let killer = child.clone_killer();
-        let mut reader = pair
-            .master
-            .try_clone_reader()
-            .map_err(|e| format!("No se pudo clonar lector PTY: {e}"))?;
-        let writer = pair
-            .master
-            .take_writer()
-            .map_err(|e| format!("No se pudo abrir escritor PTY: {e}"))?;
+        let mut reader = match pair.master.try_clone_reader() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("No se pudo clonar lector PTY: {e}"));
+            }
+        };
+        let mut writer = match pair.master.take_writer() {
+            Ok(w) => w,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("No se pudo abrir escritor PTY: {e}"));
+            }
+        };
+
+        let (stdin_tx, stdin_rx) = sync_channel::<Vec<u8>>(PTY_WRITE_QUEUE_CAP);
+        std::thread::spawn(move || {
+            while let Ok(chunk) = stdin_rx.recv() {
+                if writer.write_all(&chunk).is_err() || writer.flush().is_err() {
+                    break;
+                }
+            }
+        });
 
         let id = NEXT_PTY_ID.fetch_add(1, Ordering::Relaxed);
         let session = PtySession {
             master: Arc::new(Mutex::new(pair.master)),
-            writer: Arc::new(Mutex::new(writer)),
+            stdin_tx: Some(stdin_tx),
             killer,
             pid,
         };
@@ -352,14 +371,14 @@ pub async fn pty_spawn(
                 }
             }
 
-            let exit_code = child.wait().ok().map(|s| s.exit_code());
-
-            // Quita la sesión del registro si aún existía y suelta handles fuera del lock.
+            // Quita la sesión del registro ANTES de child.wait() para evitar PID reuse race con force_kill_pid.
             let removed = reg_for_thread
                 .lock()
                 .ok()
                 .and_then(|mut map| map.remove(&id));
             drop(removed);
+
+            let exit_code = child.wait().ok().map(|s| s.exit_code());
 
             let _ = app_for_thread.emit("pty:exit", PtyExitEvent { id, code: exit_code });
         });
@@ -382,21 +401,25 @@ pub async fn pty_write(
     id: u32,
     data: String,
 ) -> Result<(), String> {
-    let writer = {
+    let tx = {
         let map = state.0.lock().map_err(|e| e.to_string())?;
-        map.get(&id).map(|s| s.writer.clone())
+        map.get(&id).and_then(|s| s.stdin_tx.clone())
     };
-    let Some(writer) = writer else {
+    let Some(tx) = tx else {
         return Err("Sesión de terminal cerrada".to_string());
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = writer.lock().map_err(|e| e.to_string())?;
-        guard.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
-        guard.flush().map_err(|e| e.to_string())?;
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
+    match tx.try_send(data.into_bytes()) {
+        Ok(()) => Ok(()),
+        Err(TrySendError::Full(bytes)) => {
+            tauri::async_runtime::spawn_blocking(move || {
+                tx.send(bytes)
+                    .map_err(|_| "Sesión de terminal cerrada".to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        Err(TrySendError::Disconnected(_)) => Err("Sesión de terminal cerrada".to_string()),
+    }
 }
 
 #[tauri::command]

@@ -23,13 +23,15 @@ function ensureWorker(): Worker | null {
       pending.delete(ev.data.id);
       job.resolve(ev.data.diagnostics);
     });
-    worker.addEventListener("error", () => {
+    const failWorker = () => {
       workerFailed = true;
       worker?.terminate();
       worker = null;
       for (const job of pending.values()) job.resolve([]);
       pending.clear();
-    });
+    };
+    worker.addEventListener("error", failWorker);
+    worker.addEventListener("messageerror", failWorker);
     return worker;
   } catch {
     workerFailed = true;
@@ -40,7 +42,7 @@ function ensureWorker(): Worker | null {
 export function isWebLangFile(filePath: string): boolean {
   const fileName = filePath.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   const dot = fileName.lastIndexOf(".");
-  if (dot < 0) return false;
+  if (dot <= 0) return false;
   return WEB_LANG_EXT_SET.has(fileName.slice(dot + 1));
 }
 
@@ -56,6 +58,11 @@ export function validateWebFileAsync(filePath: string, content: string): Promise
   return new Promise((resolve) => {
     const id = nextReqId++;
     pending.set(id, { resolve });
-    w.postMessage({ id, filePath, content });
+    try {
+      w.postMessage({ id, filePath, content });
+    } catch {
+      pending.delete(id);
+      resolve([]);
+    }
   });
 }

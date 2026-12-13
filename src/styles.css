@@ -438,6 +438,8 @@ html[data-no-anim="true"] .tabs { transition: none; }
 .editor-group-body { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; padding-top: 6px; }
 .editor-host.multi-group .editor-group-body { padding: 4px 2px 2px; }
 .pane-surface { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; border-radius: calc(var(--radius) - 2px); }
+/* Fondo sólido detrás del editor: evita que el tinte del tema se filtre durante el crossfade al cerrar/cambiar pestañas */
+html:not([data-transparent="true"]) .pane-surface { background: var(--bg); }
 
 /* 5-Zone Drop Overlay */
 .editor-drop-overlay {
@@ -1875,6 +1877,83 @@ html[data-transparent="true"] .diff-col-headers {
   background: color-mix(in srgb, #73daca 34%, transparent);
   border-radius: 3px;
   padding: 0 1px;
+}
+
+/* Indicador de estado LSP en StatusBar y Píldora Compacta */
+.status-lsp,
+.pill-lsp {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.status-lsp.lsp-ok,
+.pill-lsp.lsp-ok {
+  color: #73daca;
+}
+.status-lsp.lsp-starting,
+.pill-lsp.lsp-starting {
+  color: var(--fg-muted);
+}
+.status-lsp.lsp-missing,
+.pill-lsp.lsp-missing {
+  color: #e0af68;
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 0 4px;
+}
+.status-lsp.lsp-missing:hover,
+.pill-lsp.lsp-missing:hover {
+  background: color-mix(in srgb, #e0af68 16%, transparent);
+}
+
+/* Modal guía de instalación LSP */
+.lsp-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(4px);
+}
+.lsp-modal {
+  width: min(480px, calc(100vw - 32px));
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 18px 20px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lsp-modal-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--fg);
+}
+.lsp-modal-desc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg-muted);
+}
+.lsp-modal-cmd {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  font-family: var(--editor-font);
+  font-size: 12px;
+  color: var(--fg);
+  overflow-x: auto;
+  user-select: all;
+}
+.lsp-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .sc-head-actions { display: flex; gap: 2px; }
